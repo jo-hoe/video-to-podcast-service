@@ -258,9 +258,23 @@ Report: `[Step 5/6] ✓ Chart publish completed`
 
 Report: `[Step 6/6] Verifying published artifacts...`
 
-Verify the chart was published to the OCI registry:
+Verify the chart was published. This repo does **not** publish charts to the OCI
+registry — `Release Charts` uses the classic chart-releaser flow, which creates a
+GitHub Release and updates the gh-pages Helm index. (Do NOT use
+`helm show chart oci://...` — there is no OCI chart package for this repo; it
+returns "not found" for every version.)
+
+Confirm the GitHub Release created by chart-releaser (created before the gh-pages
+index is served, so it's the most reliable signal):
 ```bash
-helm show chart oci://ghcr.io/jo-hoe/charts/video-to-podcast-service --version <new-version>
+gh release view video-to-podcast-service-<new-version> --repo jo-hoe/video-to-podcast-service
+```
+
+Then confirm it is served from the gh-pages Helm repo (may lag slightly until the
+Pages deployment finishes — retry a few times if needed):
+```bash
+helm repo add video-to-podcast-service https://jo-hoe.github.io/video-to-podcast-service 2>/dev/null; helm repo update video-to-podcast-service
+helm search repo video-to-podcast-service/video-to-podcast-service --version <new-version>
 ```
 
 For full releases, the image tag is confirmed by the image build succeeding in
@@ -272,7 +286,7 @@ Report: `[Step 6/6] ✓ Release complete`
 
 Confirm:
 - PR: `#<n>` merged to main with green CI
-- Chart: `oci://ghcr.io/jo-hoe/charts/video-to-podcast-service --version <new-version>`
+- Chart: GitHub Release `video-to-podcast-service-<new-version>` + gh-pages index lists `<new-version>`
 - Image: `ghcr.io/jo-hoe/video-to-podcast-service:v<app-version>` (full release) or `unchanged at v<current-app-version>` (chart-only)
 
 ### Step 7 — Clean up the release branch
