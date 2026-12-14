@@ -2,6 +2,16 @@ apiVersion: v1
 entries:
   video-to-podcast-service:
   - apiVersion: v2
+    appVersion: 1.9.6
+    created: "2026-12-14T18:41:44.009243589Z"
+    description: Service for converting videos to podcast feeds
+    digest: 9032054d5d366aba52a3f1de6d93b47dc0335282b1726e94acbdf04265abcb39
+    name: video-to-podcast-service
+    type: application
+    urls:
+    - https://github.com/jo-hoe/video-to-podcast-service/releases/download/video-to-podcast-service-1.9.6/video-to-podcast-service-1.9.6.tgz
+    version: 1.9.6
+  - apiVersion: v2
     appVersion: 1.9.5
     created: "2026-10-27T19:01:16.388134546Z"
     description: Service for converting videos to podcast feeds
@@ -321,4 +331,4 @@ entries:
     urls:
     - https://github.com/jo-hoe/video-to-podcast-service/releases/download/video-to-podcast-service-1.0.0/video-to-podcast-service-1.0.0.tgz
     version: 1.0.0
-generated: "2026-10-27T19:01:16.388478371Z"
+generated: "2026-12-14T18:41:44.009527299Z"
