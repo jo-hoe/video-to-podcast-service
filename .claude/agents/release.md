@@ -1,6 +1,6 @@
 ---
 name: release
-description: Release a new version of video-to-podcast-service. Supports two release types — full (new image + chart) and chart-only (chart bump, existing image). Run in foreground (run_in_background: false) so step progress is visible in real time.
+description: Release a new version of video-to-podcast-service. Supports two release types — full (new image + chart) and chart-only (chart bump, existing image). Uses a PR-based flow when there are code changes to commit, so CI runs green on a PR before anything is tagged or published. Run in foreground (run_in_background: false) so step progress is visible in real time.
 allowedTools:
   - Read
   - Edit
@@ -8,13 +8,51 @@ allowedTools:
   - Bash(gh *)
   - Bash(helm *)
   - Bash(grep *)
-  - Bash(go test *)
   - Bash(docker *)
+  - Bash(timeout *)
+  - Bash(sleep *)
+  - Bash(for *)
+  - Bash(seq *)
 ---
 
 ## Release process for video-to-podcast-service
 
 Follow these steps in order. Do not skip steps. After each step, report completion with a one-line status so the user can track progress.
+
+> **Core principle — commit, push, and go green FIRST.** If there are any
+> uncommitted or unpushed code/chart changes, they must land on `main` via a
+> **pull request whose CI is green and which has been merged** BEFORE any tag is
+> pushed or any artifact is published. Never tag or publish from a dirty or
+> unmerged working tree. The version bump is part of that PR so CI validates the
+> bumped chart. If the working tree is already clean and everything is on
+> `main`, skip the PR flow (Step 4) and go straight to tagging/publishing.
+
+### Polling rules (apply to EVERY `gh` wait in this process — never let a step hang)
+
+These rules exist because a single bad poll loop can hang a release for minutes.
+Obey them everywhere you wait on CI:
+
+- **Never use the jq `//` default operator in `-q`** (e.g. `.conclusion // "pending"`).
+  Under Git-Bash the `//` is rewritten by MSYS path conversion and the whole
+  expression breaks, so every poll returns a parse error and the loop sleeps its
+  full ceiling. Query `status` and `conclusion` as **separate** `--json` fields
+  and default in the shell with `${var:-pending}`.
+- **Wrap every `gh` call in `timeout 25 gh ...`** so one hung network call can't
+  stall the loop.
+- **Hard iteration cap** — at most 12 iterations, 30s apart (~6 min ceiling).
+  Always `break` at the cap; never loop unbounded.
+- **Run long waits as a background task** (`run_in_background: true`) so the turn
+  is never blocked for minutes. Read the task's output file to collect the
+  result, or react to its completion notification. Do not foreground-poll for
+  more than one quick status check.
+- Treat an empty/`null` conclusion as `pending`, never as an error.
+
+Reusable status snippet (status + conclusion as separate fields, no `//`):
+```bash
+S=$(timeout 25 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --json status -q .status 2>/dev/null)
+C=$(timeout 25 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --json conclusion -q .conclusion 2>/dev/null)
+echo "image: ${S:-?}/${C:-pending}"
+```
 
 ### Step 1 — Determine version and release type
 
@@ -26,12 +64,15 @@ grep -E '^version:|^appVersion:' charts/video-to-podcast-service/Chart.yaml
 git tag --sort=-v:refname | head -3
 git log $(git tag --sort=-v:refname | head -1)..HEAD --oneline
 git diff $(git tag --sort=-v:refname | head -1)..HEAD -- charts/video-to-podcast-service/ internal/ main.go go.mod go.sum Dockerfile
+git status --short   # also inspect the uncommitted working tree
 ```
 
-**Determine release type from the diff:**
-- **No release needed** — only non-app, non-chart files changed (e.g. `.claude/`, docs, CI config). Stop here and report: `[Step 1/6] No release needed — no app or chart changes since last tag.`
-- **Full release** — app code changed (`internal/`, `main.go`, `go.mod`, `go.sum`, `Dockerfile`). Bumps both `version` and `appVersion`. Pushes a new semver tag to trigger `image.yml`.
+**Determine release type from the diff AND the working tree:**
+- **No release needed** — only non-app, non-chart files changed (e.g. `.claude/`, docs, CI config). Skip the bump and tag steps, but still land any uncommitted working-tree changes via the Step 4 PR flow (no version bump in that PR). Report: `[Step 1/6] No version bump needed — opening PR for non-release changes.`
+- **Full release** — app code changed (`internal/`, `main.go`, `go.mod`, `go.sum`, `Dockerfile`). Bumps both `version` and `appVersion`. Pushes a new semver tag to trigger `Release Image`.
 - **Chart-only release** — only chart templates/values changed (`charts/`), no app code changes. Bumps only `version`, keeps `appVersion`. No new tag pushed.
+
+Confirm the target version with the user if it is not obvious from the changes.
 
 Report: `[Step 1/6] ✓ Release type: <full|chart-only>, chart version: <new-version>, appVersion: <app-version>`
 
@@ -39,7 +80,7 @@ Report: `[Step 1/6] ✓ Release type: <full|chart-only>, chart version: <new-ver
 
 Report: `[Step 2/6] Bumping Chart.yaml...`
 
-**Full release:** update both fields:
+**Full release:** update both fields in `charts/video-to-podcast-service/Chart.yaml`:
 ```yaml
 version: <new-version>
 appVersion: "<new-version>"
@@ -51,18 +92,23 @@ version: <new-version>
 appVersion: "<current-app-version>"   # unchanged
 ```
 
+This bump is committed as part of the PR in Step 4 so CI validates the bumped
+chart — do NOT bump on a detached/main working tree.
+
 Report: `[Step 2/6] ✓ Chart.yaml updated`
 
 ### Step 3 — Run integration tests locally
 
 Report: `[Step 3/6] Running integration tests...`
 
-Run the full test suite via Docker (includes CGO, ffmpeg, yt-dlp, and bgutil sidecar):
+Run the full test suite via Docker (includes CGO, ffmpeg, yt-dlp, and bgutil sidecar)
+so the PR starts from a known-good state:
 ```bash
 docker compose -f docker-compose.test.yml up --build --abort-on-container-exit
 ```
 
-Check the exit code of the `test` container. If any test fails, report the failure and stop. Do not proceed to commit or push with failing tests.
+Check the exit code of the `test` container. If any test fails, report the failure
+and stop. Do not open a PR with failing local tests.
 
 Clean up after:
 ```bash
@@ -71,89 +117,177 @@ docker compose -f docker-compose.test.yml down
 
 Report: `[Step 3/6] ✓ All tests passed`
 
-### Step 4 — Commit, push, and (for full releases) tag
+### Step 4 — Open a PR, wait for green CI, and merge
 
-Report: `[Step 4/6] Committing and pushing...`
+Report: `[Step 4/6] Opening release PR...`
 
-**First, check for uncommitted code changes and commit them if present:**
+> This is the gate: code lands on `main` only through a green, merged PR. Tagging
+> and publishing (Steps 4b–5) happen only AFTER the merge.
+
+**4.1 — Branch.** If the working tree already sits on `main`, create a release
+branch so the changes go through a PR rather than a direct push:
 ```bash
-git status --short
+git fetch origin
+git switch -c release/v<new-version> origin/main   # or reuse an existing feature branch
 ```
 
-If there are any modified or untracked files outside of `charts/` (i.e. app code, tests, config), stage and commit them before the chart bump commit:
+**4.2 — Commit.** Stage and commit all the release changes (app/test/chart edits
+AND the Step 2 version bump) on the branch. Use `git diff --cached` and
+`git log --oneline -5` to write an accurate message. Prefer a single feature
+commit plus a `chore: bump chart and appVersion to <new-version>` commit, or one
+combined commit — either is fine since the PR merges as a unit:
 ```bash
-git add <each modified or untracked file>
-git commit -m "feat: <short summary of the changes>"
-```
-
-Use `git diff --cached` and `git log --oneline -5` to write an accurate commit message reflecting what actually changed.
-
-Then commit the chart bump:
-```bash
+git add <changed files>
+git commit -m "feat: <summary of the change>"
 git add charts/video-to-podcast-service/Chart.yaml
 git commit -m "chore: bump chart and appVersion to <new-version>"
-git push origin main
 ```
 
-**Full release only** — also push the semver tag to trigger image build:
+**4.3 — Push the branch and open the PR:**
 ```bash
+git push -u origin release/v<new-version>
+gh pr create --repo jo-hoe/video-to-podcast-service --base main --fill \
+  --title "release: v<new-version>" \
+  --body "Release v<new-version>. <one-line summary of what changed.>"
+PR=$(gh pr view --repo jo-hoe/video-to-podcast-service --json number -q .number)
+echo "PR=#$PR"
+```
+
+**4.4 — Wait for PR CI to go green, then auto-merge.** Enable auto-merge so the PR
+merges the moment required checks pass (repo auto-merge is enabled), then wait
+(bounded, per the polling rules) for it to actually merge. Run the wait as a
+**background task** so the turn is not blocked:
+```bash
+gh pr merge "$PR" --repo jo-hoe/video-to-podcast-service --squash --auto
+```
+Background wait loop (≤12 polls, 30s apart, status/conclusion as separate fields):
+```bash
+for i in $(seq 1 12); do
+  STATE=$(timeout 25 gh pr view "$PR" --repo jo-hoe/video-to-podcast-service --json state -q .state 2>/dev/null)
+  CHECKS=$(timeout 25 gh pr view "$PR" --repo jo-hoe/video-to-podcast-service --json statusCheckRollup -q '[.statusCheckRollup[].conclusion] | join(",")' 2>/dev/null)
+  echo "[Step 4/6] Poll $i/12 — PR state: ${STATE:-?}, checks: ${CHECKS:-pending}"
+  [ "$STATE" = "MERGED" ] && { echo "MERGED"; break; }
+  if echo "$CHECKS" | grep -qiE 'failure|cancelled|timed_out'; then
+    echo "[Step 4/6] ✗ PR checks failed: $CHECKS"
+    gh pr checks "$PR" --repo jo-hoe/video-to-podcast-service 2>&1 | tail -20
+    exit 1
+  fi
+  [ "$i" -eq 12 ] && { echo "[Step 4/6] ✗ ceiling reached without merge"; exit 1; }
+  sleep 30
+done
+```
+If checks fail, report the failing check and stop — do NOT tag or publish.
+
+After the merge, sync local `main`:
+```bash
+git switch main && git pull --ff-only origin main
+```
+
+Report: `[Step 4/6] ✓ PR #<n> merged to main (CI green)`
+
+> **Chart-only release:** the merge to `main` is the only trigger needed — the
+> `Release Charts` workflow fires on the push to `main`. Skip Step 4b (no new
+> image) and go to Step 5.
+
+### Step 4b — Full release only: tag merged main, wait for the image, confirm
+
+Report: `[Step 4b/6] Tagging merged main and waiting for image build...`
+
+Skip this step entirely for chart-only releases.
+
+> **Ordering invariant:** the chart's `appVersion` makes the deployment pull
+> `ghcr.io/jo-hoe/video-to-podcast-service:<appVersion>`. That image is built
+> **only** by the `v<new-version>` tag push (`Release Image`). The
+> `Release Charts` publish already fired when the PR merged — but a fresh install
+> only breaks if the image is missing when someone pulls, so the image build must
+> reach `success`. Tag immediately after merge and confirm the image before
+> telling the user the release is done.
+
+Tag the merged `main` HEAD (which now contains the app code) and push the tag:
+```bash
+git switch main && git pull --ff-only origin main
 git tag v<new-version>
-git push origin v<new-version>
+git push origin v<new-version>        # triggers Release Image
 ```
 
-If push fails due to remote changes, rebase first:
+Wait for the image build (the `Release Image` run on the `v<new-version>` tag ref)
+to reach `completed/success`, as a **background task**, obeying the polling rules:
 ```bash
-git fetch origin && git rebase origin/main
+RUN_ID=$(timeout 25 gh run list --repo jo-hoe/video-to-podcast-service --branch v<new-version> \
+  --workflow "Release Image" --limit 1 --json databaseId -q '.[0].databaseId')
+for i in $(seq 1 12); do
+  S=$(timeout 25 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --json status -q .status 2>/dev/null)
+  C=$(timeout 25 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --json conclusion -q .conclusion 2>/dev/null)
+  echo "[Step 4b/6] Poll $i/12 — image: ${S:-?}/${C:-pending}"
+  [ "$S" = "completed" ] && [ "$C" = "success" ] && { echo "IMAGE_OK"; break; }
+  if [ "$S" = "completed" ] && [ "$C" != "success" ]; then
+    echo "image build failed: $C"; gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --log-failed 2>&1 | tail -40; exit 1
+  fi
+  [ "$i" -eq 12 ] && { echo "[Step 4b/6] ✗ ceiling reached"; exit 1; }
+  sleep 30
+done
 ```
-Then re-push (and re-tag if needed).
 
-Report: `[Step 4/6] ✓ Pushed main` (and `+ tag v<new-version>` for full releases)
+Report: `[Step 4b/6] ✓ Image v<new-version> built`
 
-### Step 5 — Babysit CI
+### Step 5 — Babysit chart publish
 
-Report: `[Step 5/6] Waiting for CI (timeout: 10 minutes)...`
+Report: `[Step 5/6] Waiting for Release Charts (bounded)...`
 
-Poll every 30 seconds, up to 20 times. On each poll:
+The merge to `main` triggered `Release Charts` (and the main-branch `test`).
+Track `Release Charts` with a bounded, backgrounded poll (polling rules apply;
+status/conclusion as separate fields):
 ```bash
-gh run list --repo jo-hoe/video-to-podcast-service --limit 8
+for i in $(seq 1 12); do
+  rc_s=$(timeout 25 gh run list --repo jo-hoe/video-to-podcast-service --workflow "Release Charts" --limit 1 --json status -q '.[0].status' 2>/dev/null)
+  rc_c=$(timeout 25 gh run list --repo jo-hoe/video-to-podcast-service --workflow "Release Charts" --limit 1 --json conclusion -q '.[0].conclusion' 2>/dev/null)
+  echo "[Step 5/6] Poll $i/12 — chart: ${rc_s:-?}/${rc_c:-pending}"
+  [ "$rc_s" = "completed" ] && { echo "CHART=$rc_c"; break; }
+  [ "$i" -eq 12 ] && { echo "[Step 5/6] ✗ ceiling reached"; break; }
+  sleep 30
+done
 ```
-
-**Full release** — track all three:
-- `test` — triggered by main push
-- `Release Image` — triggered by the semver tag
-- `Release Charts` — triggered by Chart.yaml change on main
-
-**Chart-only release** — track only two:
-- `test` — triggered by main push
-- `Release Charts` — triggered by Chart.yaml change on main
-
-Report each poll as: `[Step 5/6] Poll <n>/20 — test: <status>, image: <status|n/a>, chart: <status>`
-
-Stop as soon as all tracked workflows show `completed`. If any shows `failure`, fetch logs immediately:
+If `Release Charts` shows `failure`, fetch logs and stop:
 ```bash
-gh run view <id> --log-failed
+timeout 60 gh run view <id> --repo jo-hoe/video-to-podcast-service --log-failed
 ```
-Then report the failure and stop.
 
-If 20 polls pass without completion: `[Step 5/6] ✗ Timeout after 10 minutes` and stop.
-
-Report: `[Step 5/6] ✓ All workflows completed successfully`
+Report: `[Step 5/6] ✓ Chart publish completed`
 
 ### Step 6 — Verify and confirm
 
 Report: `[Step 6/6] Verifying published artifacts...`
 
-Always verify the chart:
+Verify the chart was published to the OCI registry:
 ```bash
 helm show chart oci://ghcr.io/jo-hoe/charts/video-to-podcast-service --version <new-version>
 ```
 
-For full releases also verify the image tag via the workflow success (image API requires read:packages scope which may not be available).
+For full releases, the image tag is confirmed by the image build succeeding in
+Step 4b (the image API requires `read:packages` scope which may not be available).
 
 If chart verification fails, report the error and stop.
 
 Report: `[Step 6/6] ✓ Release complete`
 
 Confirm:
+- PR: `#<n>` merged to main with green CI
 - Chart: `oci://ghcr.io/jo-hoe/charts/video-to-podcast-service --version <new-version>`
 - Image: `ghcr.io/jo-hoe/video-to-podcast-service:v<app-version>` (full release) or `unchanged at v<current-app-version>` (chart-only)
+
+### Step 7 — Clean up the release branch
+
+Report: `[Step 7/6] Cleaning up release branch...`
+
+The release branch was squash-merged, so git will report it as "not fully merged"
+and refuse a normal `git branch -d`. Force-delete both the local and remote copies:
+
+```bash
+git branch -D release/v<new-version>
+git push origin --delete release/v<new-version>
+```
+
+If the local branch no longer exists (e.g. it was never checked out locally),
+skip the `git branch -D` line — only the remote delete matters.
+
+Report: `[Step 7/6] ✓ Branch release/v<new-version> deleted`
