@@ -87,9 +87,15 @@ func Test_YoutubeAudioDownloader_Download_File_Properties(t *testing.T) {
 	if parseErr != nil {
 		t.Errorf("YoutubeAudioDownloader.Download() date tag is not in expected format (2006-01-02T15:04:05): %v", metadata["date"])
 	} else {
-		// "Me at the zoo" was uploaded on 2005-04-23
-		if ts.Year() != 2005 || ts.Month() != time.April || ts.Day() != 23 {
-			t.Errorf("YoutubeAudioDownloader.Download() date = %v, want 2005-04-23", ts.Format(time.DateOnly))
+		// "Me at the zoo" was uploaded 2005-04-23 20:31:52 PDT, i.e. 2005-04-24
+		// 03:31:52 UTC. The stored date is timezone-naive, so yt-dlp may render it
+		// in either the UTC calendar day (24th) or the uploader's Pacific day
+		// (23rd) — the value sits minutes past UTC midnight, so a change in which
+		// zone upstream emits flips the day. Assert the absolute instant within a
+		// one-day tolerance instead of a fixed calendar day so this stays stable.
+		wantUpload := time.Date(2005, time.April, 24, 3, 31, 52, 0, time.UTC)
+		if diff := ts.Sub(wantUpload); diff < -24*time.Hour || diff > 24*time.Hour {
+			t.Errorf("YoutubeAudioDownloader.Download() date = %v, want within 24h of %v", ts, wantUpload)
 		}
 		if ts.Hour() == 0 && ts.Minute() == 0 && ts.Second() == 0 {
 			t.Errorf("YoutubeAudioDownloader.Download() time is midnight, expected a real time-of-day")

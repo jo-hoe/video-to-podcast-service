@@ -12,7 +12,10 @@ services:
   bgutil-pot-provider:
     image: brainicism/bgutil-ytdlp-pot-provider:latest
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:4416"]
+      # The bgutil image ships neither wget nor curl, only node, so probe the
+      # POT server over HTTP with a small node one-liner (exit non-zero on error
+      # or non-2xx/3xx/4xx response, so an unreachable server fails the check).
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:4416',r=>process.exit(r.statusCode<500?0:1)).on('error',()=>process.exit(1))"]
       interval: 5s
       retries: 6
       start_period: 5s
