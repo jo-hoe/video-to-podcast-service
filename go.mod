@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/go-playground/validator v9.31.0+incompatible
 	github.com/jo-hoe/gofeedx v0.0.0-20260801045351-da32a9a13d38
-	github.com/jo-hoe/mp3-joiner v0.1.0
+	github.com/jo-hoe/mp3-joiner v0.2.0
 	github.com/labstack/echo/v4 v4.16.6
 	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/stretchr/testify v1.12.1
