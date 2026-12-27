@@ -1,6 +1,24 @@
 apiVersion: v1
 entries:
   video-to-podcast-service:
+  - annotations:
+      artifacthub.io/changes: |
+        - kind: changed
+          description: "BREAKING: split into api + ui components (two images); values image.*/service.* replaced by api.* and ui.*"
+        - kind: added
+          description: "publicBaseURL value for correct feed links behind the ingress"
+        - kind: added
+          description: "optional per-component PodDisruptionBudget"
+    apiVersion: v2
+    appVersion: 2.0.0
+    created: "2026-12-27T22:21:12.753410611Z"
+    description: Service for converting videos to podcast feeds
+    digest: 52231f17e1c34a5910db8d0e23ae5cb863315c5596d9844f27ee702a3e11f949
+    name: video-to-podcast-service
+    type: application
+    urls:
+    - https://github.com/jo-hoe/video-to-podcast-service/releases/download/video-to-podcast-service-2.0.0/video-to-podcast-service-2.0.0.tgz
+    version: 2.0.0
   - apiVersion: v2
     appVersion: 1.9.8
     created: "2026-12-27T20:19:24.022559855Z"
@@ -351,4 +369,4 @@ entries:
     urls:
     - https://github.com/jo-hoe/video-to-podcast-service/releases/download/video-to-podcast-service-1.0.0/video-to-podcast-service-1.0.0.tgz
     version: 1.0.0
-generated: "2026-12-27T20:19:24.02273172Z"
+generated: "2026-12-27T22:21:12.753604278Z"
