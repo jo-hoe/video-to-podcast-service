@@ -145,7 +145,7 @@ func TestAppendCookieArgs(t *testing.T) {
 
 	t.Run("existing cookie file appends cookie args", func(t *testing.T) {
 		cookieFile := filepath.Join(t.TempDir(), "cookies.txt")
-		if err := os.WriteFile(cookieFile, []byte("# cookie data"), 0644); err != nil {
+		if err := os.WriteFile(cookieFile, []byte("# cookie data"), 0600); err != nil {
 			t.Fatalf("failed to create temp cookie file: %v", err)
 		}
 
@@ -170,7 +170,7 @@ func TestParseInfoJSON(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "video.info.json")
 		content := `{"thumbnail":"https://example.com/thumb.jpg","timestamp":1700000000,"duration":3600}`
-		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 			t.Fatalf("failed to write info json: %v", err)
 		}
 
@@ -189,7 +189,7 @@ func TestParseInfoJSON(t *testing.T) {
 	t.Run("missing fields yield zero values", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "video.info.json")
-		if err := os.WriteFile(path, []byte(`{"title":"only title"}`), 0644); err != nil {
+		if err := os.WriteFile(path, []byte(`{"title":"only title"}`), 0600); err != nil {
 			t.Fatalf("failed to write info json: %v", err)
 		}
 
@@ -208,7 +208,7 @@ func TestParseInfoJSON(t *testing.T) {
 	t.Run("malformed json returns error", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "video.info.json")
-		if err := os.WriteFile(path, []byte(`{not valid json`), 0644); err != nil {
+		if err := os.WriteFile(path, []byte(`{not valid json`), 0600); err != nil {
 			t.Fatalf("failed to write info json: %v", err)
 		}
 
@@ -229,10 +229,10 @@ func TestFindInfoJSON(t *testing.T) {
 		dir := t.TempDir()
 		audio := filepath.Join(dir, "My Video_abc123.mp3")
 		info := filepath.Join(dir, "My Video_abc123.info.json")
-		if err := os.WriteFile(audio, []byte("fake mp3"), 0644); err != nil {
+		if err := os.WriteFile(audio, []byte("fake mp3"), 0600); err != nil {
 			t.Fatalf("failed to write audio: %v", err)
 		}
-		if err := os.WriteFile(info, []byte("{}"), 0644); err != nil {
+		if err := os.WriteFile(info, []byte("{}"), 0600); err != nil {
 			t.Fatalf("failed to write info: %v", err)
 		}
 
@@ -249,10 +249,10 @@ func TestFindInfoJSON(t *testing.T) {
 		dir := t.TempDir()
 		audio := filepath.Join(dir, "audio.mp3")
 		info := filepath.Join(dir, "differently-named.info.json")
-		if err := os.WriteFile(audio, []byte("fake mp3"), 0644); err != nil {
+		if err := os.WriteFile(audio, []byte("fake mp3"), 0600); err != nil {
 			t.Fatalf("failed to write audio: %v", err)
 		}
-		if err := os.WriteFile(info, []byte("{}"), 0644); err != nil {
+		if err := os.WriteFile(info, []byte("{}"), 0600); err != nil {
 			t.Fatalf("failed to write info: %v", err)
 		}
 
@@ -268,7 +268,7 @@ func TestFindInfoJSON(t *testing.T) {
 	t.Run("no info json returns error", func(t *testing.T) {
 		dir := t.TempDir()
 		audio := filepath.Join(dir, "audio.mp3")
-		if err := os.WriteFile(audio, []byte("fake mp3"), 0644); err != nil {
+		if err := os.WriteFile(audio, []byte("fake mp3"), 0600); err != nil {
 			t.Fatalf("failed to write audio: %v", err)
 		}
 		if _, err := FindInfoJSON(audio); err == nil {
@@ -282,10 +282,10 @@ func TestLoadInfoJSON(t *testing.T) {
 		dir := t.TempDir()
 		audio := filepath.Join(dir, "clip_xyz.mp3")
 		info := filepath.Join(dir, "clip_xyz.info.json")
-		if err := os.WriteFile(audio, []byte("fake mp3"), 0644); err != nil {
+		if err := os.WriteFile(audio, []byte("fake mp3"), 0600); err != nil {
 			t.Fatalf("failed to write audio: %v", err)
 		}
-		if err := os.WriteFile(info, []byte(`{"thumbnail":"https://t.example/x.jpg","timestamp":42}`), 0644); err != nil {
+		if err := os.WriteFile(info, []byte(`{"thumbnail":"https://t.example/x.jpg","timestamp":42}`), 0600); err != nil {
 			t.Fatalf("failed to write info: %v", err)
 		}
 
@@ -301,7 +301,7 @@ func TestLoadInfoJSON(t *testing.T) {
 	t.Run("returns nil when info json missing", func(t *testing.T) {
 		dir := t.TempDir()
 		audio := filepath.Join(dir, "clip.mp3")
-		if err := os.WriteFile(audio, []byte("fake mp3"), 0644); err != nil {
+		if err := os.WriteFile(audio, []byte("fake mp3"), 0600); err != nil {
 			t.Fatalf("failed to write audio: %v", err)
 		}
 		if got := LoadInfoJSON(audio); got != nil {

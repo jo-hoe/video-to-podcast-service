@@ -1,6 +1,8 @@
+// Package filemanagement provides helpers for discovering and moving audio files.
 package filemanagement
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -16,6 +18,7 @@ var supportedAudioFileExtensions = map[string]bool{
 	"mpeg": true,
 }
 
+// GetAudioFiles walks directoryPath and returns the paths of all supported audio files found.
 func GetAudioFiles(directoryPath string) (result []string, err error) {
 	// take an input directory and return all audio files in it
 	result = make([]string, 0)
@@ -29,7 +32,10 @@ func GetAudioFiles(directoryPath string) (result []string, err error) {
 		return nil
 	})
 
-	return result, err
+	if err != nil {
+		return result, fmt.Errorf("walking directory: %w", err)
+	}
+	return result, nil
 }
 
 func isSupportedAudioFile(filePath string) bool {
@@ -44,7 +50,7 @@ func isSupportedAudioFile(filePath string) bool {
 	}
 
 	// more in depth check of file content
-	file, err := os.Open(filePath)
+	file, err := os.Open(filePath) //nolint:gosec // G304: path is internal/controlled
 	if err != nil {
 		return false
 	}

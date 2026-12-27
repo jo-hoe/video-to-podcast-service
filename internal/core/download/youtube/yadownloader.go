@@ -1,6 +1,8 @@
+// Package youtube provides a YouTube audio downloader backed by yt-dlp.
 package youtube
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -30,12 +32,14 @@ var (
 	youtubeTinyPattern  = regexp.MustCompile(youtubeTinyLinkRegex)
 )
 
-type YoutubeAudioDownloader struct {
+// YoutubeAudioDownloader downloads audio from YouTube videos and playlists via yt-dlp.
+type YoutubeAudioDownloader struct { //nolint:revive // stutter: YoutubeAudioDownloader is an established public API name used across packages
 	cookiesConfig *config.Cookies
 	mediaConfig   *config.Media
 	ytDlpConfig   *config.YtDlp
 }
 
+// NewYoutubeAudioDownloader creates a YoutubeAudioDownloader with the given configuration.
 func NewYoutubeAudioDownloader(cookiesConfig *config.Cookies, mediaConfig *config.Media, ytDlpConfig *config.YtDlp) *YoutubeAudioDownloader {
 	return &YoutubeAudioDownloader{
 		cookiesConfig: cookiesConfig,
@@ -44,11 +48,12 @@ func NewYoutubeAudioDownloader(cookiesConfig *config.Cookies, mediaConfig *confi
 	}
 }
 
+// Download downloads the audio for a single YouTube video URL into targetPath and returns the resulting file path.
 func (y *YoutubeAudioDownloader) Download(url string, targetPath string) (string, error) {
 	// Create a unique subdirectory within the configured temp path for download processing
 	tempPath, err := os.MkdirTemp(y.mediaConfig.TempPath, "youtube-download-")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("creating temp download directory: %w", err)
 	}
 	defer func() {
 		if err := os.RemoveAll(tempPath); err != nil {
@@ -77,7 +82,7 @@ func (y *YoutubeAudioDownloader) Download(url string, targetPath string) (string
 	slog.Info("moving file to target folder")
 	result, err := filemanagement.MoveToTarget(filePath, targetPath)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("moving file to target: %w", err)
 	}
 	slog.Info("completed moving file", "targetPath", result)
 
@@ -87,11 +92,11 @@ func (y *YoutubeAudioDownloader) Download(url string, targetPath string) (string
 func (y *YoutubeAudioDownloader) setMetadata(fullFilePath string) error {
 	metadata, err := mp3joiner.GetFFmpegMetadataTag(fullFilePath)
 	if err != nil {
-		return err
+		return fmt.Errorf("reading metadata: %w", err)
 	}
 	chapters, err := mp3joiner.GetChapterMetadata(fullFilePath)
 	if err != nil {
-		return err
+		return fmt.Errorf("reading chapter metadata: %w", err)
 	}
 
 	metadata[downloader.PodcastDescriptionTag] = strings.ReplaceAll(metadata["synopsis"], "\n", "<br>")
@@ -114,7 +119,10 @@ func (y *YoutubeAudioDownloader) setMetadata(fullFilePath string) error {
 		slog.Warn("no timestamp in info json, will fall back to date tag", "filePath", fullFilePath)
 	}
 
-	return mp3joiner.SetFFmpegMetadataTag(fullFilePath, metadata, chapters)
+	if err := mp3joiner.SetFFmpegMetadataTag(fullFilePath, metadata, chapters); err != nil {
+		return fmt.Errorf("writing metadata: %w", err)
+	}
+	return nil
 }
 
 func (y *YoutubeAudioDownloader) download(targetDirectory string, url string) ([]string, error) {
@@ -143,7 +151,7 @@ func (y *YoutubeAudioDownloader) download(targetDirectory string, url string) ([
 		url,
 	)
 
-	cmd := exec.Command("yt-dlp", args...)
+	cmd := exec.CommandContext(context.Background(), "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
 	slog.Info("constructed yt-dlp command", "args", args)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -152,22 +160,28 @@ func (y *YoutubeAudioDownloader) download(targetDirectory string, url string) ([
 		return nil, fmt.Errorf("yt-dlp command failed: %w", err)
 	}
 
-	return filemanagement.GetAudioFiles(targetDirectory)
+	files, err := filemanagement.GetAudioFiles(targetDirectory)
+	if err != nil {
+		return nil, fmt.Errorf("collecting downloaded audio files: %w", err)
+	}
+	return files, nil
 }
 
+// IsVideoSupported reports whether the URL is a YouTube video, playlist or short link.
 func (y *YoutubeAudioDownloader) IsVideoSupported(url string) bool {
 	return playlistPattern.MatchString(url) ||
 		youtubeVideoPattern.MatchString(url) ||
 		youtubeTinyPattern.MatchString(url)
 }
 
+// CheckVideoAvailability returns nil if the video can be downloaded, ErrVideoLive if it is live, or an error otherwise.
 func (y *YoutubeAudioDownloader) CheckVideoAvailability(url string) error {
 	slog.Info("checking video availability", "url", url)
 
 	args := y.buildBaseArgs(true)
 	args = append(args, "--print", downloader.LiveStatusKey, url)
 
-	cmd := exec.Command("yt-dlp", args...)
+	cmd := exec.CommandContext(context.Background(), "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
 	output, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("yt-dlp availability check failed: %w", err)
@@ -207,11 +221,11 @@ func (y *YoutubeAudioDownloader) ListIndividualVideoURLs(url string) ([]string, 
 	// Use flat playlist to avoid resolving each entry and just print the URL
 	args = append(args, "--flat-playlist", "--print", "url", url)
 
-	cmd := exec.Command("yt-dlp", args...)
+	cmd := exec.CommandContext(context.Background(), "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
 	output, err := cmd.Output()
 	if err != nil {
 		slog.Error("error listing playlist entries", "url", url, "err", err)
-		return nil, err
+		return nil, fmt.Errorf("listing playlist entries: %w", err)
 	}
 
 	entries := make([]string, 0)

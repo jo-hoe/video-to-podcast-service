@@ -1,3 +1,4 @@
+// Package feed builds podcast feeds from stored podcast items.
 package feed
 
 import (
@@ -20,12 +21,14 @@ const (
 	mp3KeyAttribute    = "artist"
 )
 
-type FeedService struct {
+// FeedService builds podcast feeds from the core service's podcast items.
+type FeedService struct { //nolint:revive // stutter: FeedService is the established public name used across packages
 	coreservice  core.Service
 	feedBasePort string
 	feedItemPath string
 }
 
+// NewFeedService creates a new FeedService.
 func NewFeedService(
 	coreService core.Service,
 	feedBasePort string,
@@ -37,6 +40,8 @@ func NewFeedService(
 	}
 }
 
+// GetFeeds builds the collection of feeds for all podcast items, using baseURL
+// for generated links.
 func (fp *FeedService) GetFeeds(baseURL *url.URL) (feedCollector []*gofeedx.Feed, err error) {
 	feedCollector = make([]*gofeedx.Feed, 0)
 
@@ -107,7 +112,11 @@ func (fp *FeedService) createFeedItem(baseURL *url.URL, podcastItem *database.Po
 		WithDurationSeconds(int(podcastItem.DurationInMilliseconds / 1000)).
 		WithPSPImageHref(podcastItem.Thumbnail)
 
-	return itemBuilder.Build()
+	item, err := itemBuilder.Build()
+	if err != nil {
+		return nil, fmt.Errorf("building feed item: %w", err)
+	}
+	return item, nil
 }
 
 func (fp *FeedService) createFeed(baseURL *url.URL, author string, filepath string) *gofeedx.Feed {

@@ -1,6 +1,8 @@
+// Package requestutil derives base URLs from incoming HTTP requests.
 package requestutil
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -24,12 +26,14 @@ func SetPublicBaseURL(raw string) error {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return err
+		return fmt.Errorf("parsing public base URL: %w", err)
 	}
 	publicBaseURL = &url.URL{Scheme: u.Scheme, Host: u.Host}
 	return nil
 }
 
+// BaseURL returns the base URL (scheme and host) for the given request,
+// honoring a configured public base URL or trusted forwarding headers.
 func BaseURL(ctx echo.Context) *url.URL {
 	// When an explicit public base URL is configured, trust it exclusively and
 	// ignore client-supplied Forwarded / X-Forwarded-Host headers to prevent

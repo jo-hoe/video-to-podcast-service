@@ -65,7 +65,7 @@ func TestCheckCookieHealth_EmptyPath_ReturnsUnhealthy(t *testing.T) {
 
 func TestCheckCookieHealth_ValidFile_ReturnsHealthy(t *testing.T) {
 	cookieFile := filepath.Join(t.TempDir(), "cookies.txt")
-	if err := os.WriteFile(cookieFile, []byte(""), 0644); err != nil {
+	if err := os.WriteFile(cookieFile, []byte(""), 0600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	svc := newTestAPIService(newMockService(withCookies(&config.Cookies{Enabled: true, CookiePath: cookieFile})))

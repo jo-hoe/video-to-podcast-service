@@ -1,7 +1,7 @@
 package database
 
 import (
-	"crypto/md5"
+	"crypto/md5" //nolint:gosec // G501: md5 used for a non-security stable id
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +14,7 @@ import (
 	"github.com/jo-hoe/video-to-podcast-service/internal/core/download/downloader"
 )
 
+// PodcastItem represents a single downloaded podcast episode and its metadata.
 type PodcastItem struct {
 	ID                     string    `json:"id"` // Unique identifier for the video item
 	Title                  string    `json:"title"`
@@ -27,31 +28,32 @@ type PodcastItem struct {
 	UpdatedAt              time.Time `json:"updated_at"`
 }
 
+// NewPodcastItem builds a PodcastItem from the metadata of the audio file at audioFilePath.
 func NewPodcastItem(audioFilePath string) (podcastItem *PodcastItem, err error) {
 	audioMetadata, err := mp3joiner.GetFFmpegMetadataTag(audioFilePath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading metadata tags: %w", err)
 	}
 
 	lengthInSeconds, err := mp3joiner.GetLengthInSeconds(audioFilePath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading audio length: %w", err)
 	}
 
 	fileInfo, err := os.Stat(audioFilePath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("stat audio file: %w", err)
 	}
 	fileNameWithoutExtension := strings.TrimSuffix(fileInfo.Name(), filepath.Ext(fileInfo.Name()))
 
-	videoUrl := audioMetadata[downloader.VideoDownloadLink]
+	videoURL := audioMetadata[downloader.VideoDownloadLink]
 	title := common.ValueOrDefault(audioMetadata[downloader.Title], fileNameWithoutExtension)
 	description := common.ValueOrDefault(audioMetadata[downloader.PodcastDescriptionTag], "")
 
 	// Derive the ID from the video URL when available. When it is missing,
 	// fall back to the audio file path so that distinct files do not all hash
 	// to the same value (which would collide under INSERT OR REPLACE).
-	idSeed := videoUrl
+	idSeed := videoURL
 	if idSeed == "" {
 		idSeed = audioFilePath
 	}
@@ -65,7 +67,7 @@ func NewPodcastItem(audioFilePath string) (podcastItem *PodcastItem, err error) 
 		Author:                 audioMetadata[downloader.Artist],
 		Thumbnail:              audioMetadata[downloader.ThumbnailUrlTag],
 		DurationInMilliseconds: int64(lengthInSeconds * 1000), // Convert seconds to milliseconds
-		VideoURL:               videoUrl,
+		VideoURL:               videoURL,
 		AudioFilePath:          audioFilePath,
 		CreatedAt:              uploadTime.UTC(),
 		UpdatedAt:              time.Now().UTC(),
@@ -77,7 +79,7 @@ func NewPodcastItem(audioFilePath string) (podcastItem *PodcastItem, err error) 
 func stringToHash(input string) string {
 	// take an audio file path and hash it to a UUIDv4
 	data := []byte(input)
-	hash := md5.Sum(data)
+	hash := md5.Sum(data) //nolint:gosec // G401: md5 used for a non-security stable id
 	hashBytes := hash[:]
 
 	uuid := make([]byte, 16)

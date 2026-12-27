@@ -1,3 +1,4 @@
+// Package server wires up and starts the HTTP server for the service.
 package server
 
 import (
@@ -21,6 +22,8 @@ import (
 
 var defaultResourcePath string
 
+// StartServer configures and starts the HTTP server. It blocks until the
+// server exits.
 func StartServer(databaseService database.DatabaseService, cfg *config.Config) {
 	defaultResourcePath = cfg.Persistence.Media.MediaPath
 
@@ -86,7 +89,7 @@ type genericValidator struct {
 
 func (gv *genericValidator) Validate(i interface{}) error {
 	if err := gv.Validator.Struct(i); err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("received invalid request body: %v", err))
+		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("received invalid request body: %v", err)) //nolint:wrapcheck // echo handler response
 	}
 	return nil
 }

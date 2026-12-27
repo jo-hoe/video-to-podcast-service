@@ -1,3 +1,4 @@
+// Package downloader defines the AudioDownloader interface and shared yt-dlp helpers.
 package downloader
 
 import "errors"
@@ -6,6 +7,7 @@ import "errors"
 // currently streaming live. Callers should not retry immediately.
 var ErrVideoLive = errors.New("video is currently live")
 
+// AudioDownloader downloads audio for a video URL and reports whether a URL is supported.
 type AudioDownloader interface {
 	// Download downloads the audio from a single video URL and saves it to the specified path.
 	// It returns the full file path to the downloaded audio file.
@@ -22,12 +24,12 @@ type AudioDownloader interface {
 }
 
 const (
-	ThumbnailUrlTag       = "WXXX" // see https://www.exiftool.org/TagNames/ID3.html for details
+	ThumbnailUrlTag       = "WXXX" //nolint:revive // var-naming: ID3 tag identifier used across packages; renaming would break external usages. See https://www.exiftool.org/TagNames/ID3.html
 	PodcastDescriptionTag = "TDES"
 	DateTag               = "TDA"
 	Title                 = "title"
 	Artist                = "artist"
 
-	// custom tags
+	// VideoDownloadLink is the custom tag storing the original video URL.
 	VideoDownloadLink = "videolink"
 )
