@@ -24,8 +24,8 @@ func MoveToTarget(sourcePath, targetRootPath string) (string, error) {
 		return "", fmt.Errorf("invalid target subdirectory name %q derived from source path", directoryName)
 	}
 	targetSubDirectory := filepath.Join(targetRootPath, directoryName)
-	if err := os.MkdirAll(targetSubDirectory, 0755); err != nil {
-		return "", err
+	if err := os.MkdirAll(targetSubDirectory, 0750); err != nil {
+		return "", fmt.Errorf("creating target subdirectory: %w", err)
 	}
 
 	targetPath := filepath.Join(targetSubDirectory, filepath.Base(sourcePath))
@@ -36,9 +36,9 @@ func MoveToTarget(sourcePath, targetRootPath string) (string, error) {
 }
 
 func calculateFileHash(filePath string) ([]byte, error) {
-	file, err := os.Open(filePath)
+	file, err := os.Open(filePath) //nolint:gosec // G304: path is internal/controlled
 	if err != nil {
-		return make([]byte, 0), err
+		return make([]byte, 0), fmt.Errorf("opening file for hashing: %w", err)
 	}
 	defer func() {
 		if err := file.Close(); err != nil {
@@ -48,7 +48,7 @@ func calculateFileHash(filePath string) ([]byte, error) {
 
 	hasher := sha256.New()
 	if _, err := io.Copy(hasher, file); err != nil {
-		return make([]byte, 0), err
+		return make([]byte, 0), fmt.Errorf("hashing file: %w", err)
 	}
 	return hasher.Sum(nil), nil
 }
@@ -71,10 +71,12 @@ func doesFileExist(filePath string) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// MoveFile moves the file at sourcePath to targetPath, deduplicating against an
+// existing target by content hash and writing via a temporary ".part" file.
 func MoveFile(sourcePath, targetPath string) (err error) {
-	inputFile, err := os.Open(sourcePath)
+	inputFile, err := os.Open(sourcePath) //nolint:gosec // G304: path is internal/controlled
 	if err != nil {
-		return err
+		return fmt.Errorf("opening source file: %w", err)
 	}
 	inputClosed := false
 	closeInput := func() {
@@ -100,18 +102,21 @@ func MoveFile(sourcePath, targetPath string) (err error) {
 			slog.Info("hash equal, deleting file at origin")
 			// Must close inputFile before os.Remove on Windows
 			closeInput()
-			return os.Remove(sourcePath)
+			if rerr := os.Remove(sourcePath); rerr != nil {
+				return fmt.Errorf("removing source file: %w", rerr)
+			}
+			return nil
 		}
 		slog.Info("hash not equal, deleting file from target folder")
 		if err = os.Remove(targetPath); err != nil {
-			return err
+			return fmt.Errorf("removing target file: %w", err)
 		}
 	}
 
 	tempFileName := fmt.Sprintf("%s.part", targetPath)
-	outputFile, err := os.Create(tempFileName)
+	outputFile, err := os.Create(tempFileName) //nolint:gosec // G304: path is internal/controlled
 	if err != nil {
-		return err
+		return fmt.Errorf("creating temp file: %w", err)
 	}
 	defer func() {
 		slog.Info("securely cleaning cache and closing file")
@@ -142,5 +147,8 @@ func MoveFile(sourcePath, targetPath string) (err error) {
 	}()
 
 	_, err = io.Copy(outputFile, inputFile)
-	return err
+	if err != nil {
+		return fmt.Errorf("copying file contents: %w", err)
+	}
+	return nil
 }

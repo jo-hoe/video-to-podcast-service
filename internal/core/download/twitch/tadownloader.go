@@ -1,6 +1,8 @@
+// Package twitch provides a Twitch audio downloader backed by yt-dlp.
 package twitch
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -27,11 +29,13 @@ var (
 	twitchClipsPattern = regexp.MustCompile(twitchClipsRegex)
 )
 
-type TwitchAudioDownloader struct {
+// TwitchAudioDownloader downloads audio from Twitch VODs and clips via yt-dlp.
+type TwitchAudioDownloader struct { //nolint:revive // stutter: TwitchAudioDownloader is an established public API name used across packages
 	cookiesConfig *config.Cookies
 	mediaConfig   *config.Media
 }
 
+// NewTwitchAudioDownloader creates a TwitchAudioDownloader with the given configuration.
 func NewTwitchAudioDownloader(cookiesConfig *config.Cookies, mediaConfig *config.Media) *TwitchAudioDownloader {
 	return &TwitchAudioDownloader{
 		cookiesConfig: cookiesConfig,
@@ -39,19 +43,21 @@ func NewTwitchAudioDownloader(cookiesConfig *config.Cookies, mediaConfig *config
 	}
 }
 
+// IsVideoSupported reports whether the URL is a Twitch VOD, clip or clips link.
 func (t *TwitchAudioDownloader) IsVideoSupported(url string) bool {
 	return twitchVodPattern.MatchString(url) ||
 		twitchClipPattern.MatchString(url) ||
 		twitchClipsPattern.MatchString(url)
 }
 
+// CheckVideoAvailability returns nil if the stream can be downloaded, ErrVideoLive if it is live, or an error otherwise.
 func (t *TwitchAudioDownloader) CheckVideoAvailability(url string) error {
 	slog.Info("checking video availability", "url", url)
 
 	args := t.buildBaseArgs(true)
 	args = append(args, "--print", downloader.LiveStatusKey, url)
 
-	cmd := exec.Command("yt-dlp", args...)
+	cmd := exec.CommandContext(context.Background(), "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
 	output, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("yt-dlp availability check failed: %w", err)
@@ -65,14 +71,16 @@ func (t *TwitchAudioDownloader) CheckVideoAvailability(url string) error {
 	return nil
 }
 
+// ListIndividualVideoURLs returns the input URL as a single-element slice; Twitch URLs are not expanded.
 func (t *TwitchAudioDownloader) ListIndividualVideoURLs(url string) ([]string, error) {
 	return []string{url}, nil
 }
 
+// Download downloads the audio for a single Twitch URL into targetPath and returns the resulting file path.
 func (t *TwitchAudioDownloader) Download(url string, targetPath string) (string, error) {
 	tempPath, err := os.MkdirTemp(t.mediaConfig.TempPath, "twitch-download-")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("creating temp download directory: %w", err)
 	}
 	defer func() {
 		if err := os.RemoveAll(tempPath); err != nil {
@@ -100,7 +108,7 @@ func (t *TwitchAudioDownloader) Download(url string, targetPath string) (string,
 	slog.Info("moving file to target folder")
 	result, err := filemanagement.MoveToTarget(filePath, targetPath)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("moving file to target: %w", err)
 	}
 	slog.Info("completed moving file", "targetPath", result)
 
@@ -121,7 +129,7 @@ func (t *TwitchAudioDownloader) download(targetDirectory string, url string) ([]
 		url,
 	)
 
-	cmd := exec.Command("yt-dlp", args...)
+	cmd := exec.CommandContext(context.Background(), "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
 	slog.Info("constructed yt-dlp command", "args", args)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -130,17 +138,21 @@ func (t *TwitchAudioDownloader) download(targetDirectory string, url string) ([]
 		return nil, fmt.Errorf("yt-dlp command failed: %w", err)
 	}
 
-	return filemanagement.GetAudioFiles(targetDirectory)
+	files, err := filemanagement.GetAudioFiles(targetDirectory)
+	if err != nil {
+		return nil, fmt.Errorf("collecting downloaded audio files: %w", err)
+	}
+	return files, nil
 }
 
 func (t *TwitchAudioDownloader) setMetadata(fullFilePath string, sourceURL string) error {
 	metadata, err := mp3joiner.GetFFmpegMetadataTag(fullFilePath)
 	if err != nil {
-		return err
+		return fmt.Errorf("reading metadata: %w", err)
 	}
 	chapters, err := mp3joiner.GetChapterMetadata(fullFilePath)
 	if err != nil {
-		return err
+		return fmt.Errorf("reading chapter metadata: %w", err)
 	}
 
 	metadata[downloader.PodcastDescriptionTag] = strings.ReplaceAll(metadata["synopsis"], "\n", "<br>")
@@ -163,7 +175,10 @@ func (t *TwitchAudioDownloader) setMetadata(fullFilePath string, sourceURL strin
 		slog.Warn("no timestamp in info json, will fall back to date tag", "url", sourceURL)
 	}
 
-	return mp3joiner.SetFFmpegMetadataTag(fullFilePath, metadata, chapters)
+	if err := mp3joiner.SetFFmpegMetadataTag(fullFilePath, metadata, chapters); err != nil {
+		return fmt.Errorf("writing metadata: %w", err)
+	}
+	return nil
 }
 
 // buildBaseArgs creates base arguments for yt-dlp command.

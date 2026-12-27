@@ -6,7 +6,7 @@ func Test_hashVideoUrl(t *testing.T) {
 	result := stringToHash("https://example.com/my_demo_file.mp3")
 	result2 := stringToHash("https://example.com/my_demo_file'.mp3")
 
-	//the that result is a valid UUIDv4
+	// the that result is a valid UUIDv4
 	if result == "" {
 		t.Errorf("hashVideoUrl() returned empty string")
 	}

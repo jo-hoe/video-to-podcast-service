@@ -1,3 +1,4 @@
+// Package api provides the HTTP API routes and handlers for the service.
 package api
 
 import (
@@ -23,22 +24,27 @@ const (
 	apiVersion   = "v1/"
 	addItemPaths = apiVersion + "addItems"
 
+	// FeedsPath is the API path for listing and accessing feeds.
 	FeedsPath = apiVersion + "feeds"
 )
 
-type APIService struct {
+// APIService exposes the HTTP API routes and handlers.
+type APIService struct { //nolint:revive // stutter: APIService is the established public name used across packages
 	coreService core.Service
 	defaultPort string
 }
 
+// DownloadItem represents a single URL to download.
 type DownloadItem struct {
 	URL string `json:"url" validate:"required"`
 }
 
+// DownloadItems represents a batch of URLs to download.
 type DownloadItems struct {
 	URLS []string `json:"urls" validate:"required"`
 }
 
+// NewAPIService creates a new APIService.
 func NewAPIService(coreservice core.Service, defaultPort string) *APIService {
 	return &APIService{
 		coreService: coreservice,
@@ -46,6 +52,7 @@ func NewAPIService(coreservice core.Service, defaultPort string) *APIService {
 	}
 }
 
+// SetAPIRoutes registers the API routes on the given echo instance.
 func (service *APIService) SetAPIRoutes(e *echo.Echo) {
 	// API routes
 	e.POST(addItemPaths, service.addItemsHandler)
@@ -72,10 +79,10 @@ func (service *APIService) deleteFeedItem(ctx echo.Context) error {
 	err := service.coreService.DeletePodcastItem(podcastItemID)
 	if err != nil {
 		slog.Error("failed to delete podcast item", "podcastItemID", podcastItemID, "err", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete podcast item.")
+		return echo.NewHTTPError(http.StatusInternalServerError, "Failed to delete podcast item.") //nolint:wrapcheck // echo handler response
 	}
 
-	return ctx.NoContent(http.StatusOK)
+	return ctx.NoContent(http.StatusOK) //nolint:wrapcheck // echo handler response
 }
 
 func (service *APIService) validateItemPathComponents(podcastItemID string, feedTitle string) *echo.HTTPError {
@@ -120,7 +127,7 @@ func (service *APIService) feedsHandler(ctx echo.Context) (err error) {
 	feeds, err := service.getFeedService().GetFeeds(baseURL)
 	if err != nil {
 		slog.Error("failed to get feeds", "err", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get feeds")
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get feeds") //nolint:wrapcheck // echo handler response
 	}
 
 	result := make([]string, 0)
@@ -128,18 +135,18 @@ func (service *APIService) feedsHandler(ctx echo.Context) (err error) {
 		result = append(result, feed.Link.Href)
 	}
 
-	return ctx.JSON(http.StatusOK, result)
+	return ctx.JSON(http.StatusOK, result) //nolint:wrapcheck // echo handler response
 }
 
 func (service *APIService) addItemsHandler(ctx echo.Context) (err error) {
 	downloadItems := new(DownloadItems)
 	if err = ctx.Bind(downloadItems); err != nil {
 		slog.Error("failed to bind download items", "err", err)
-		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body")
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid request body") //nolint:wrapcheck // echo handler response
 	}
 	if err = ctx.Validate(downloadItems); err != nil {
 		slog.Error("failed to validate download items", "err", err)
-		return echo.NewHTTPError(http.StatusBadRequest, "invalid request data")
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid request data") //nolint:wrapcheck // echo handler response
 	}
 
 	var failedURLs []string
@@ -147,20 +154,20 @@ func (service *APIService) addItemsHandler(ctx echo.Context) (err error) {
 		if err = service.coreService.DownloadItemsHandler(u); err != nil {
 			slog.Error("failed to handle download", "url", u, "err", err)
 			if errors.Is(err, downloader.ErrVideoLive) {
-				return echo.NewHTTPError(http.StatusConflict, "video is currently live")
+				return echo.NewHTTPError(http.StatusConflict, "video is currently live") //nolint:wrapcheck // echo handler response
 			}
 			failedURLs = append(failedURLs, u)
 		}
 	}
 
 	if len(failedURLs) > 0 {
-		return echo.NewHTTPError(http.StatusBadRequest, map[string]any{
+		return echo.NewHTTPError(http.StatusBadRequest, map[string]any{ //nolint:wrapcheck // echo handler response
 			"message":     "one or more URLs could not be processed",
 			"failed_urls": failedURLs,
 		})
 	}
 
-	return ctx.NoContent(http.StatusOK)
+	return ctx.NoContent(http.StatusOK) //nolint:wrapcheck // echo handler response
 }
 
 func (service *APIService) feedHandler(ctx echo.Context) (err error) {
@@ -172,29 +179,31 @@ func (service *APIService) feedHandler(ctx echo.Context) (err error) {
 	result, err := service.getFeed(baseURL, feedTitle)
 	if err != nil {
 		slog.Error("failed to get feed", "feedTitle", feedTitle, "err", err)
-		return echo.NewHTTPError(http.StatusNotFound, "feed not found")
+		return echo.NewHTTPError(http.StatusNotFound, "feed not found") //nolint:wrapcheck // echo handler response
 	}
 
 	psp, err := gofeedx.ToPSP(result)
 	if err != nil {
 		slog.Error("failed to generate PSP", "feedTitle", feedTitle, "err", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to generate PSP")
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to generate PSP") //nolint:wrapcheck // echo handler response
 	}
 	ctx.Response().Header().Set(echo.HeaderContentType, "application/rss+xml; charset=utf-8")
-	_, err = ctx.Response().Writer.Write([]byte(psp))
-	return err
+	if _, err = ctx.Response().Writer.Write([]byte(psp)); err != nil {
+		return fmt.Errorf("writing feed response: %w", err)
+	}
+	return nil
 }
 
 func (service *APIService) audioFileHandler(ctx echo.Context) (err error) {
 	decodedFeedTitle, err := service.getPathAttributeValue(ctx, "feedTitle")
 	if err != nil {
 		slog.Error("failed to get feedTitle from path", "err", err)
-		return echo.NewHTTPError(http.StatusBadRequest, "invalid feed title")
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid feed title") //nolint:wrapcheck // echo handler response
 	}
 	decodedAudioFileName, err := service.getPathAttributeValue(ctx, "audioFileName")
 	if err != nil {
 		slog.Error("failed to get audioFileName from path", "err", err)
-		return echo.NewHTTPError(http.StatusBadRequest, "invalid audio file name")
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid audio file name") //nolint:wrapcheck // echo handler response
 	}
 
 	expectedPath := filepath.Clean(filepath.Join(service.coreService.GetAudioSourceDirectory(), decodedFeedTitle, decodedAudioFileName))
@@ -205,13 +214,13 @@ func (service *APIService) audioFileHandler(ctx echo.Context) (err error) {
 	root := filepath.Clean(service.coreService.GetAudioSourceDirectory())
 	if expectedPath != root && !isWithinRoot(expectedPath, root) {
 		slog.Warn("rejected path outside media root", "feedTitle", decodedFeedTitle, "audioFileName", decodedAudioFileName)
-		return echo.NewHTTPError(http.StatusBadRequest, "invalid audio file path")
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid audio file path") //nolint:wrapcheck // echo handler response
 	}
 
 	podcastItems, err := service.coreService.GetDatabaseService().GetAllPodcastItems()
 	if err != nil {
 		slog.Error("failed to retrieve podcast items", "err", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to retrieve podcast items")
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to retrieve podcast items") //nolint:wrapcheck // echo handler response
 	}
 
 	foundItem := false
@@ -225,10 +234,10 @@ func (service *APIService) audioFileHandler(ctx echo.Context) (err error) {
 	}
 	if !foundItem {
 		slog.Warn("audio file not found", "feedTitle", decodedFeedTitle, "audioFileName", decodedAudioFileName)
-		return echo.NewHTTPError(http.StatusNotFound, "audio file not found")
+		return echo.NewHTTPError(http.StatusNotFound, "audio file not found") //nolint:wrapcheck // echo handler response
 	}
 
-	return ctx.File(expectedPath)
+	return ctx.File(expectedPath) //nolint:wrapcheck // echo handler response
 }
 
 // equalPath compares two paths for equality, case-insensitive on Windows, and normalizes separators.
@@ -255,19 +264,23 @@ func isWithinRoot(cleanPath, root string) bool {
 func (*APIService) getPathAttributeValue(ctx echo.Context, attributeName string) (string, error) {
 	value := ctx.Param(attributeName)
 	if value == "" {
-		return "", echo.NewHTTPError(http.StatusBadRequest, attributeName+" is required")
+		return "", echo.NewHTTPError(http.StatusBadRequest, attributeName+" is required") //nolint:wrapcheck // echo handler response
 	}
-	return url.PathUnescape(value)
+	unescaped, err := url.PathUnescape(value)
+	if err != nil {
+		return "", fmt.Errorf("unescaping path attribute %q: %w", attributeName, err)
+	}
+	return unescaped, nil
 }
 
 func (service *APIService) getFeed(baseURL *url.URL, feedTitle string) (result *gofeedx.Feed, err error) {
 	if feedTitle == "" {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "feedTitle is required")
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "feedTitle is required") //nolint:wrapcheck // echo handler response
 	}
 
 	feedItems, err := service.getFeedService().GetFeeds(baseURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("getting feeds: %w", err)
 	}
 
 	for _, feed := range feedItems {
@@ -278,14 +291,14 @@ func (service *APIService) getFeed(baseURL *url.URL, feedTitle string) (result *
 	}
 
 	if result == nil {
-		return nil, echo.NewHTTPError(http.StatusNotFound, "feed not found")
+		return nil, echo.NewHTTPError(http.StatusNotFound, "feed not found") //nolint:wrapcheck // echo handler response
 	}
 
 	return result, nil
 }
 
 func (service *APIService) probeHandler(ctx echo.Context) (err error) {
-	return ctx.NoContent(http.StatusOK)
+	return ctx.NoContent(http.StatusOK) //nolint:wrapcheck // echo handler response
 }
 
 func (service *APIService) getFeedService() *feed.FeedService {

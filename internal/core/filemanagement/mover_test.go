@@ -46,7 +46,7 @@ func TestMoveToTarget(t *testing.T) {
 
 	// source: rootDirectory/channel/file.mp3
 	sourceDir := filepath.Join(rootDirectory, "channel")
-	if err := os.Mkdir(sourceDir, os.ModePerm); err != nil {
+	if err := os.Mkdir(sourceDir, 0750); err != nil {
 		t.Fatal("could not create source directory")
 	}
 	sourceFile, err := os.CreateTemp(sourceDir, "*.mp3")
@@ -121,7 +121,7 @@ func TestMoveFileOnToExistingFile(t *testing.T) {
 	target := filepath.Join(rightDirectory, fileName)
 	origin := filepath.Join(leftDirectory, fileName)
 
-	file, err := os.Create(target)
+	file, err := os.Create(target) //nolint:gosec // G304: path is internal/controlled
 	if err != nil {
 		t.Error("could not create file")
 	}
@@ -153,7 +153,7 @@ func TestMoveFileOnToCorruptExistingFile(t *testing.T) {
 	target := filepath.Join(rightDirectory, fileName)
 	origin := filepath.Join(leftDirectory, fileName)
 
-	file, err := os.Create(target)
+	file, err := os.Create(target) //nolint:gosec // G304: path is internal/controlled
 	if err != nil {
 		t.Error("could not create file")
 	}

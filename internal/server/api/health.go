@@ -10,8 +10,10 @@ import (
 )
 
 const (
+	// HealthPath is the path for the health check endpoint.
 	HealthPath = "health"
-	ProbePath  = "probe"
+	// ProbePath is the path for the probe endpoint.
+	ProbePath = "probe"
 )
 
 // Health status constants
@@ -21,6 +23,7 @@ const (
 	HealthStatusDisabled  = "disabled"
 )
 
+// HealthResponse is the JSON response body returned by the health endpoint.
 type HealthResponse struct {
 	Status  string            `json:"status"`
 	Checks  map[string]string `json:"checks"`
@@ -49,12 +52,12 @@ func (service *APIService) healthHandler(ctx echo.Context) error {
 	response := HealthResponse{Checks: checks}
 	if allHealthy {
 		response.Status = HealthStatusHealthy
-		return ctx.JSON(http.StatusOK, response)
+		return ctx.JSON(http.StatusOK, response) //nolint:wrapcheck // echo handler response
 	}
 
 	response.Status = HealthStatusUnhealthy
 	response.Message = fmt.Sprintf("Failed checks: %v", failures)
-	return ctx.JSON(http.StatusServiceUnavailable, response)
+	return ctx.JSON(http.StatusServiceUnavailable, response) //nolint:wrapcheck // echo handler response
 }
 
 // checkCookieHealth verifies cookie file can be read and written to
@@ -69,7 +72,7 @@ func (service *APIService) checkCookieHealth() string {
 	}
 
 	// Try to open/create file for writing (this tests write permission)
-	file, err := os.OpenFile(cookieConfig.CookiePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	file, err := os.OpenFile(cookieConfig.CookiePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		slog.Error("cookie health: cannot write", "path", cookieConfig.CookiePath, "err", err)
 		return HealthStatusUnhealthy
@@ -110,7 +113,7 @@ func (service *APIService) checkMediaHealth() string {
 		return HealthStatusUnhealthy
 	}
 
-	if err := os.MkdirAll(mediaPath, 0755); err != nil {
+	if err := os.MkdirAll(mediaPath, 0750); err != nil {
 		slog.Error("media health: cannot create directory", "path", mediaPath, "err", err)
 		return HealthStatusUnhealthy
 	}
