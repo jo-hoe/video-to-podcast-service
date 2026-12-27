@@ -8,6 +8,10 @@ data:
   config.yaml: |
     port: {{ .Values.api.service.targetPort | default .Values.api.service.port }}
     logLevel: {{ .Values.logLevel }}
+    {{- $publicBaseURL := include "video-to-podcast-service.publicBaseURL" . }}
+    {{- if $publicBaseURL }}
+    publicBaseURL: {{ $publicBaseURL | quote }}
+    {{- end }}
     persistence:
       database:
         driver: {{ .Values.database.driver }}

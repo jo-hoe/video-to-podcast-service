@@ -105,3 +105,19 @@ Create the name of the service account to use
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+Resolve the public base URL the API uses to build absolute RSS/audio links.
+Precedence: explicit .Values.publicBaseURL, else derive https://<first ingress
+host> when ingress is enabled with a host, else empty (API falls back to request
+headers — only correct for direct, non-proxied access).
+*/}}
+{{- define "video-to-podcast-service.publicBaseURL" -}}
+{{- if .Values.publicBaseURL -}}
+{{- .Values.publicBaseURL -}}
+{{- else if and .Values.ingress.enabled .Values.ingress.hosts -}}
+{{- $host := (first .Values.ingress.hosts).host -}}
+{{- $scheme := ternary "https" "http" (not (empty .Values.ingress.tls)) -}}
+{{- printf "%s://%s" $scheme $host -}}
+{{- end -}}
+{{- end }}

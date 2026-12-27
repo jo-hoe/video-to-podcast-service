@@ -27,7 +27,7 @@
 
 2. The video-to-podcast-service is now running as two components (api + ui)!
    - UI is served at:        /
-   - API documentation at:   /v1/swagger
+   - API feeds listing:      /v1/feeds
    - API health endpoint:    /health
 {{- if .Values.persistence.enabled }}
    - API data is persisted to: {{ .Values.persistence.existingClaim | default (printf "%s-data" (include "video-to-podcast-service.fullname" .)) }}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -65,9 +66,17 @@ func (service *UIService) SetUIRoutes(e *echo.Echo) {
 	}
 	e.GET("/", service.rootRedirectHandler)
 	e.GET(MainPageName, service.indexHandler)
+	e.GET("/healthz", service.healthzHandler)
 	e.POST("/htmx/addItem", service.htmxAddItemHandler)
 	e.GET("/htmx/items", service.htmxItemsHandler)
 	e.GET("/icon.svg", service.iconHandler)
+}
+
+// healthzHandler is the UI's own liveness/readiness check. It deliberately does
+// NOT call the API, so an API outage cannot take the UI pods NotReady or trigger
+// a liveness restart (the UI process being up is what this reports).
+func (service *UIService) healthzHandler(ctx echo.Context) error {
+	return ctx.String(http.StatusOK, "ok") //nolint:wrapcheck // echo handler response
 }
 
 // rootRedirectHandler redirects root path to index.html
@@ -91,7 +100,11 @@ func (service *UIService) buildItemList(ctx echo.Context) (*PodcastItemList, err
 func (service *UIService) indexHandler(ctx echo.Context) error {
 	data, err := service.buildItemList(ctx)
 	if err != nil {
-		return err
+		// Degrade gracefully: the page still renders (empty list) if the API is
+		// unavailable, rather than returning a 500. The polling /htmx/items
+		// fragment will populate the list once the API recovers.
+		slog.Warn("could not load items for index page, rendering empty list", "err", err)
+		data = &PodcastItemList{PodcastItems: nil}
 	}
 	return ctx.Render(http.StatusOK, "index", data) //nolint:wrapcheck // echo handler response
 }

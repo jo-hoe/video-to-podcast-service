@@ -87,6 +87,14 @@ func LoadConfigUI(configPath string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The UI is useless without a reachable API. If API_BASE_URL (env or YAML) was
+	// not provided, warn loudly and fall back to a local default — this surfaces a
+	// misconfiguration instead of silently pointing the UI's client at itself.
+	if strings.TrimSpace(config.APIBaseURL) == "" {
+		config.APIBaseURL = fmt.Sprintf("http://localhost:%d", config.Port)
+		slog.Warn("API_BASE_URL is not set; defaulting to the local address. The UI will fail to load items unless the API is reachable there. Set API_BASE_URL to the in-cluster API service URL.",
+			"defaulted", config.APIBaseURL)
+	}
 	logLoadedConfig(config)
 	globalConfig = config
 	return config, nil
@@ -210,12 +218,10 @@ func setDefaults(config *Config) error {
 	}
 
 	// The UI's API base URL may be overridden via env (common in compose/k8s).
-	// Falls back to the YAML value, then to the local API default.
+	// If unset here it is left empty; LoadConfigUI decides the fallback and warns,
+	// so a misconfigured UI does not silently point its API client at itself.
 	if env := strings.TrimSpace(os.Getenv("API_BASE_URL")); env != "" {
 		config.APIBaseURL = env
-	}
-	if strings.TrimSpace(config.APIBaseURL) == "" {
-		config.APIBaseURL = fmt.Sprintf("http://localhost:%d", config.Port)
 	}
 
 	// Set default database configuration if not specified

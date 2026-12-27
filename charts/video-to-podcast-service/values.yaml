@@ -8,6 +8,15 @@
 #   - ui:  a pure HTTP client of the API (cmd/ui). No PVC, no sidecar, no config.
 # A single path-routed Ingress serves the UI at / and the API at /v1 and /health.
 
+# -- Public base URL the API uses to build absolute links (RSS feed + audio URLs)
+# that are rendered in the UI and handed to podcast clients. This MUST be the
+# externally-reachable URL (the ingress host with its TLS scheme), because the
+# UI fetches the item list from the API server-side (in-cluster) and the API can
+# no longer infer the public host from that request's headers. If left empty and
+# ingress is enabled, it defaults to https://<first ingress host>. Set explicitly
+# for any non-ingress exposure.
+publicBaseURL: ""
+
 # -- API component (cmd/server).
 api:
   image:
@@ -48,7 +57,7 @@ ui:
   # which returns 200.
   livenessProbe:
     httpGet:
-      path: /index.html
+      path: /healthz
       port: http
     initialDelaySeconds: 15
     periodSeconds: 10
@@ -56,7 +65,7 @@ ui:
     failureThreshold: 3
   readinessProbe:
     httpGet:
-      path: /index.html
+      path: /healthz
       port: http
     initialDelaySeconds: 5
     periodSeconds: 5

@@ -117,3 +117,32 @@ func TestIconHandler_Returns200(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Header().Get(echo.HeaderContentType), "image/svg+xml")
 }
+
+// TestHealthzHandler_DoesNotCallAPI verifies the UI health endpoint returns 200
+// even when the API is unreachable, so an API outage cannot flap the UI's probes.
+func TestHealthzHandler_DoesNotCallAPI(t *testing.T) {
+	e := echo.New()
+	// Point at an unroutable API to prove healthz never calls it.
+	svc := NewUIService("http://127.0.0.1:0")
+	svc.SetUIRoutes(e)
+
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+// TestIndexHandler_DegradesWhenAPIDown verifies the index page still renders 200
+// (empty list) when the API is unreachable, rather than returning a 500.
+func TestIndexHandler_DegradesWhenAPIDown(t *testing.T) {
+	e := echo.New()
+	svc := NewUIService("http://127.0.0.1:0")
+	svc.SetUIRoutes(e)
+
+	req := httptest.NewRequest(http.MethodGet, "/index.html", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
