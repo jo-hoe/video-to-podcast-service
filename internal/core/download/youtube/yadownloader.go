@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -99,53 +98,23 @@ func (y *YoutubeAudioDownloader) setMetadata(fullFilePath string) error {
 	metadata[downloader.DateTag] = metadata["date"]
 	metadata[downloader.VideoDownloadLink] = metadata[downloader.VideoURLID3Key]
 
-	videoURL := metadata[downloader.VideoURLID3Key]
-
-	thumbnailURL, err := y.getThumbnailURL(videoURL)
-	if err != nil {
-		slog.Warn("could not get thumbnail url, continuing without thumbnail", "videoURL", videoURL, "err", err)
+	// Thumbnail URL and upload timestamp are read from the info JSON that yt-dlp
+	// wrote during the download (--write-info-json). This avoids extra yt-dlp
+	// network round-trips that would re-fetch data we already have on disk.
+	info := downloader.LoadInfoJSON(fullFilePath)
+	if info != nil && info.Thumbnail != "" {
+		metadata[downloader.ThumbnailUrlTag] = info.Thumbnail
 	} else {
-		metadata[downloader.ThumbnailUrlTag] = thumbnailURL
+		slog.Warn("no thumbnail url in info json, continuing without thumbnail", "filePath", fullFilePath)
 	}
 
-	if ts, tsErr := y.getTimestamp(videoURL); tsErr == nil {
-		metadata["date"] = time.Unix(ts, 0).UTC().Format("2006-01-02T15:04:05")
+	if info != nil && info.Timestamp > 0 {
+		metadata["date"] = time.Unix(info.Timestamp, 0).UTC().Format("2006-01-02T15:04:05")
 	} else {
-		slog.Warn("could not get timestamp, will fall back to date tag", "err", tsErr)
+		slog.Warn("no timestamp in info json, will fall back to date tag", "filePath", fullFilePath)
 	}
 
 	return mp3joiner.SetFFmpegMetadataTag(fullFilePath, metadata, chapters)
-}
-
-func (y *YoutubeAudioDownloader) getThumbnailURL(videoURL string) (string, error) {
-	args := y.buildBaseArgs(true)
-	args = append(args, "--print", "thumbnail", videoURL)
-
-	cmd := exec.Command("yt-dlp", args...)
-	output, err := cmd.Output()
-	if err != nil {
-		slog.Error("error getting thumbnail url", "videoURL", videoURL, "err", err)
-		return "", err
-	}
-
-	return downloader.FirstHTTPSLineFromOutput(output), nil
-}
-
-func (y *YoutubeAudioDownloader) getTimestamp(videoURL string) (int64, error) {
-	args := y.buildBaseArgs(true)
-	args = append(args, "--print", "timestamp", videoURL)
-
-	cmd := exec.Command("yt-dlp", args...)
-	output, err := cmd.Output()
-	if err != nil {
-		return 0, fmt.Errorf("yt-dlp timestamp fetch failed: %w", err)
-	}
-
-	ts := strings.TrimSpace(string(output))
-	if ts == "" || ts == "NA" {
-		return 0, fmt.Errorf("timestamp not available for %s", videoURL)
-	}
-	return strconv.ParseInt(ts, 10, 64)
 }
 
 func (y *YoutubeAudioDownloader) download(targetDirectory string, url string) ([]string, error) {
@@ -157,6 +126,7 @@ func (y *YoutubeAudioDownloader) download(targetDirectory string, url string) ([
 		"--extract-audio",
 		"--audio-format", "mp3",
 		"--embed-metadata",
+		"--write-info-json",
 		"--no-progress",
 		"--sponsorblock-remove", sponsorBlockCategories,
 		// Abort if any fragment is unavailable (e.g. 403) so the download

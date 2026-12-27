@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -116,6 +115,7 @@ func (t *TwitchAudioDownloader) download(targetDirectory string, url string) ([]
 		"--extract-audio",
 		"--audio-format", "mp3",
 		"--embed-metadata",
+		"--write-info-json",
 		"--no-progress",
 		"--output", tempFilenameTemplate,
 		url,
@@ -147,51 +147,23 @@ func (t *TwitchAudioDownloader) setMetadata(fullFilePath string, sourceURL strin
 	metadata[downloader.DateTag] = metadata["date"]
 	metadata[downloader.VideoDownloadLink] = metadata[downloader.VideoURLID3Key]
 
-	thumbnailURL, err := t.getThumbnailURL(sourceURL)
-	if err != nil {
-		slog.Warn("could not get thumbnail url, continuing without thumbnail", "url", sourceURL, "err", err)
+	// Thumbnail URL and upload timestamp are read from the info JSON that yt-dlp
+	// wrote during the download (--write-info-json). This avoids extra yt-dlp
+	// network round-trips that would re-fetch data we already have on disk.
+	info := downloader.LoadInfoJSON(fullFilePath)
+	if info != nil && info.Thumbnail != "" {
+		metadata[downloader.ThumbnailUrlTag] = info.Thumbnail
 	} else {
-		metadata[downloader.ThumbnailUrlTag] = thumbnailURL
+		slog.Warn("no thumbnail url in info json, continuing without thumbnail", "url", sourceURL)
 	}
 
-	if ts, tsErr := t.getTimestamp(sourceURL); tsErr == nil {
-		metadata["date"] = time.Unix(ts, 0).UTC().Format("2006-01-02T15:04:05")
+	if info != nil && info.Timestamp > 0 {
+		metadata["date"] = time.Unix(info.Timestamp, 0).UTC().Format("2006-01-02T15:04:05")
 	} else {
-		slog.Warn("could not get timestamp, will fall back to date tag", "err", tsErr)
+		slog.Warn("no timestamp in info json, will fall back to date tag", "url", sourceURL)
 	}
 
 	return mp3joiner.SetFFmpegMetadataTag(fullFilePath, metadata, chapters)
-}
-
-func (t *TwitchAudioDownloader) getThumbnailURL(url string) (string, error) {
-	args := t.buildBaseArgs(true)
-	args = append(args, "--print", "thumbnail", url)
-
-	cmd := exec.Command("yt-dlp", args...)
-	output, err := cmd.Output()
-	if err != nil {
-		slog.Error("error getting thumbnail url", "url", url, "err", err)
-		return "", err
-	}
-
-	return downloader.FirstHTTPSLineFromOutput(output), nil
-}
-
-func (t *TwitchAudioDownloader) getTimestamp(url string) (int64, error) {
-	args := t.buildBaseArgs(true)
-	args = append(args, "--print", "timestamp", url)
-
-	cmd := exec.Command("yt-dlp", args...)
-	output, err := cmd.Output()
-	if err != nil {
-		return 0, fmt.Errorf("yt-dlp timestamp fetch failed: %w", err)
-	}
-
-	ts := strings.TrimSpace(string(output))
-	if ts == "" || ts == "NA" {
-		return 0, fmt.Errorf("timestamp not available for %s", url)
-	}
-	return strconv.ParseInt(ts, 10, 64)
 }
 
 // buildBaseArgs creates base arguments for yt-dlp command.
