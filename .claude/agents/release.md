@@ -70,13 +70,13 @@ Check the current versions and what has changed since the last tag:
 grep -E '^version:|^appVersion:' charts/video-to-podcast-service/Chart.yaml
 git tag --sort=-v:refname | head -3
 git log $(git tag --sort=-v:refname | head -1)..HEAD --oneline
-git diff $(git tag --sort=-v:refname | head -1)..HEAD -- charts/video-to-podcast-service/ internal/ main.go go.mod go.sum Dockerfile
+git diff $(git tag --sort=-v:refname | head -1)..HEAD -- charts/video-to-podcast-service/ cmd/ internal/ go.mod go.sum Dockerfile Dockerfile.ui
 git status --short   # also inspect the uncommitted working tree
 ```
 
 **Determine release type from the diff AND the working tree:**
 - **No release needed** — only non-app, non-chart files changed (e.g. `.claude/`, docs, CI config). Skip the bump and tag steps, but still land any uncommitted working-tree changes via the Step 4 PR flow (no version bump in that PR). Report: `[Step 1/6] No version bump needed — opening PR for non-release changes.`
-- **Full release** — app code changed (`internal/`, `main.go`, `go.mod`, `go.sum`, `Dockerfile`). Bumps both `version` and `appVersion`. Pushes a new semver tag to trigger `Release Image`.
+- **Full release** — app code changed (`cmd/`, `internal/`, `go.mod`, `go.sum`, `Dockerfile`, `Dockerfile.ui`). Bumps both `version` and `appVersion`. Pushes a new semver tag to trigger `Release Image` (which builds both the api and ui images).
 - **Chart-only release** — only chart templates/values changed (`charts/`), no app code changes. Bumps only `version`, keeps `appVersion`. No new tag pushed.
 
 Confirm the target version with the user if it is not obvious from the changes.
@@ -252,31 +252,36 @@ Report: `[Step 4b/6] Tagging merged main and waiting for image build...`
 
 Skip this step entirely for chart-only releases.
 
-> **Ordering invariant:** the chart's `appVersion` makes the deployment pull
-> `ghcr.io/jo-hoe/video-to-podcast-service:<appVersion>`. That image is built
-> **only** by the `v<new-version>` tag push (`Release Image`). The
-> `Release Charts` publish already fired when the PR merged — but a fresh install
-> only breaks if the image is missing when someone pulls, so the image build must
-> reach `success`. Tag immediately after merge and confirm the image before
+> **Ordering invariant:** the chart's `appVersion` makes the deployments pull
+> `ghcr.io/jo-hoe/video-to-podcast-service:<appVersion>` (API) and
+> `ghcr.io/jo-hoe/video-to-podcast-service-ui:<appVersion>` (UI). Both images are
+> built **only** by the `v<new-version>` tag push (`Release Image`, which builds
+> them as a two-job matrix). The `Release Charts` publish already fired when the PR
+> merged — but a fresh install only breaks if an image is missing when someone
+> pulls, so the image build must reach `success`. Because the run's conclusion is
+> `success` only when BOTH matrix jobs (api + ui) pass, waiting on the run covers
+> both images. Tag immediately after merge and confirm the image build before
 > telling the user the release is done.
 
 Tag the merged `main` HEAD (which now contains the app code) and push the tag:
 ```bash
 git switch main && git pull --ff-only origin main
 git tag v<new-version>
-git push origin v<new-version>        # triggers Release Image
+git push origin v<new-version>        # triggers Release Image (builds api + ui images)
 ```
 
 Wait for the image build (the `Release Image` run on the `v<new-version>` tag ref)
-to reach `completed/success`, as a **background task**, obeying the polling rules:
+to reach `completed/success`, as a **background task**, obeying the polling rules.
+The run contains two matrix jobs (api and ui); its conclusion is `success` only if
+both pass, so a single run wait confirms both images:
 ```bash
 RUN_ID=$(timeout 25 gh run list --repo jo-hoe/video-to-podcast-service --branch v<new-version> \
   --workflow "Release Image" --limit 1 --json databaseId -q '.[0].databaseId')
 for i in $(seq 1 12); do
   S=$(timeout 25 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --json status -q .status 2>/dev/null)
   C=$(timeout 25 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --json conclusion -q .conclusion 2>/dev/null)
-  echo "[Step 4b/6] Poll $i/12 — image: ${S:-?}/${C:-pending}"
-  [ "$S" = "completed" ] && [ "$C" = "success" ] && { echo "IMAGE_OK"; break; }
+  echo "[Step 4b/6] Poll $i/12 — image (api+ui matrix): ${S:-?}/${C:-pending}"
+  [ "$S" = "completed" ] && [ "$C" = "success" ] && { echo "IMAGES_OK"; break; }
   if [ "$S" = "completed" ] && [ "$C" != "success" ]; then
     echo "image build failed: $C"; gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --log-failed 2>&1 | tail -40; exit 1
   fi
@@ -285,7 +290,7 @@ for i in $(seq 1 12); do
 done
 ```
 
-Report: `[Step 4b/6] ✓ Image v<new-version> built`
+Report: `[Step 4b/6] ✓ Images v<new-version> built (api + ui)`
 
 ### Step 5 — Babysit chart publish
 
@@ -344,7 +349,7 @@ Report: `[Step 6/6] ✓ Release complete`
 Confirm:
 - PR: `#<n>` merged to main with green CI
 - Chart: GitHub Release `video-to-podcast-service-<new-version>` + gh-pages index lists `<new-version>`
-- Image: `ghcr.io/jo-hoe/video-to-podcast-service:v<app-version>` (full release) or `unchanged at v<current-app-version>` (chart-only)
+- Images: `ghcr.io/jo-hoe/video-to-podcast-service:v<app-version>` (api) and `ghcr.io/jo-hoe/video-to-podcast-service-ui:v<app-version>` (ui) for a full release, or `unchanged at v<current-app-version>` (chart-only)
 
 ### Step 7 — Clean up the release branch
 

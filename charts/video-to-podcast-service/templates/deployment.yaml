@@ -1,14 +1,14 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "video-to-podcast-service.fullname" . }}
+  name: {{ include "video-to-podcast-service.api.name" . }}
   labels:
-    {{- include "video-to-podcast-service.labels" . | nindent 4 }}
+    {{- include "video-to-podcast-service.api.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.api.replicaCount | default 1 }}
   selector:
     matchLabels:
-      {{- include "video-to-podcast-service.selectorLabels" . | nindent 6 }}
+      {{- include "video-to-podcast-service.api.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       annotations:
@@ -17,7 +17,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       labels:
-        {{- include "video-to-podcast-service.labels" . | nindent 8 }}
+        {{- include "video-to-podcast-service.api.labels" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -66,14 +66,14 @@ spec:
         - name: {{ .Chart.Name }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
           env:
             - name: CONFIG_PATH
               value: /etc/video-to-podcast/config.yaml
           ports:
             - name: http
-              containerPort: {{ .Values.service.targetPort | default .Values.service.port }}
+              containerPort: {{ .Values.api.service.targetPort | default .Values.api.service.port }}
               protocol: TCP
           livenessProbe:
             {{- toYaml .Values.livenessProbe | nindent 12 }}

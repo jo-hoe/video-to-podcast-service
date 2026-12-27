@@ -1,12 +1,103 @@
 # Default values for video-to-podcast-service.
 # This is a YAML-formatted file.
 # Declare variables to be passed into your templates.
+#
+# This chart deploys TWO independently-built components under ONE host:
+#   - api: the backend server (cmd/server). Owns the data/ytdlp PVCs, the
+#     yt-dlp initContainer, the optional PO token sidecar, cookies and config.
+#   - ui:  a pure HTTP client of the API (cmd/ui). No PVC, no sidecar, no config.
+# A single path-routed Ingress serves the UI at / and the API at /v1 and /health.
 
-image:
-  repository: ghcr.io/jo-hoe/video-to-podcast-service
-  pullPolicy: IfNotPresent
-  # Overrides the image tag whose default is the chart appVersion.
-  tag: ""
+# -- Public base URL the API uses to build absolute links (RSS feed + audio URLs)
+# that are rendered in the UI and handed to podcast clients. This MUST be the
+# externally-reachable URL (the ingress host with its TLS scheme), because the
+# UI fetches the item list from the API server-side (in-cluster) and the API can
+# no longer infer the public host from that request's headers. If left empty and
+# ingress is enabled, it defaults to https://<first ingress host>. Set explicitly
+# for any non-ingress exposure.
+publicBaseURL: ""
+
+# -- API component (cmd/server).
+# NOTE: the API must stay single-replica. It owns a ReadWriteOnce data PVC and an
+# embedded SQLite database; running multiple replicas would cause PVC-attach
+# conflicts and DB corruption. To scale the API horizontally you would need a
+# ReadWriteMany volume (or object storage) for media and an external shared
+# database instead of SQLite — out of scope for this chart today.
+api:
+  image:
+    repository: ghcr.io/jo-hoe/video-to-podcast-service
+    pullPolicy: IfNotPresent
+    # Overrides the image tag whose default is the chart appVersion.
+    tag: ""
+  replicaCount: 1
+  # Node-drain protection. Disabled by default since the API runs a single
+  # replica (a PDB with one replica can block drains); enable only with care.
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+  service:
+    enabled: true
+    type: LoadBalancer
+    port: 8081
+    # Target port on the container (defaults to api.service.port if not specified)
+    targetPort: 8080
+
+# -- UI component (cmd/ui). Minimal: a stateless HTTP client of the API.
+ui:
+  image:
+    repository: ghcr.io/jo-hoe/video-to-podcast-service-ui
+    pullPolicy: IfNotPresent
+    # Overrides the image tag whose default is the chart appVersion.
+    tag: ""
+  replicaCount: 1
+  # Node-drain protection. The UI is stateless, so it is safe to run multiple
+  # replicas and enable this (set replicaCount > 1 and minAvailable accordingly).
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+  service:
+    enabled: true
+    type: ClusterIP
+    port: 8082
+    # The UI listen port inside the container (passed via the PORT env var).
+    targetPort: 8080
+  resources:
+    limits:
+      cpu: 200m
+      memory: 128Mi
+    requests:
+      cpu: 50m
+      memory: 64Mi
+  # The UI is a stateless HTTP client; it serves /healthz for probes without
+  # calling the API, so an API outage cannot flap the UI's probes.
+  livenessProbe:
+    httpGet:
+      path: /healthz
+      port: http
+    initialDelaySeconds: 15
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    httpGet:
+      path: /healthz
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  # The UI container is a static binary on distroless (nonroot uid 65532) and
+  # writes nothing, so it runs read-only with all capabilities dropped.
+  securityContext:
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65532
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
 
 imagePullSecrets: []
 nameOverride: ""
@@ -39,13 +130,6 @@ securityContext:
   runAsNonRoot: true
   runAsUser: 1000
 
-service:
-  enabled: true
-  type: LoadBalancer
-  port: 8081
-  # Target port on the container (defaults to service.port if not specified)
-  targetPort: 8080
-
 ingress:
   enabled: false
   className: ""
@@ -54,16 +138,26 @@ ingress:
   annotations: {}
     # kubernetes.io/ingress.class: nginx
     # kubernetes.io/tls-acme: "true"
+  # One host, path-routed to the two component Services. Each path entry names
+  # the component it targets via `service: api|ui`.
   hosts:
     - host: video-to-podcast.local
       paths:
+        - path: /v1
+          pathType: Prefix
+          service: api
+        - path: /health
+          pathType: Prefix
+          service: api
         - path: /
           pathType: Prefix
+          service: ui
   tls: []
   #  - secretName: video-to-podcast-tls
   #    hosts:
   #      - video-to-podcast.local
 
+# -- Resources for the API container.
 resources:
   # -- We usually recommend not to specify default resources and to leave this as a conscious
   # choice for the user. This also increases chances charts run on environments with little
@@ -76,6 +170,7 @@ resources:
     cpu: 100m
     memory: 256Mi
 
+# -- Liveness probe for the API container.
 livenessProbe:
   httpGet:
     path: /health
@@ -85,6 +180,7 @@ livenessProbe:
   timeoutSeconds: 5
   failureThreshold: 3
 
+# -- Readiness probe for the API container.
 readinessProbe:
   httpGet:
     path: /health
@@ -94,7 +190,7 @@ readinessProbe:
   timeoutSeconds: 3
   failureThreshold: 3
 
-# Persistence configuration
+# Persistence configuration (API component only)
 persistence:
   # -- WARNING: Without persistence, all data (database, media files, cookies) will be lost on pod restart!
   enabled: false
@@ -109,13 +205,13 @@ persistence:
   # -- Annotations for the PVC
   annotations: {}
 
-# Database configuration
+# Database configuration (API component only)
 database:
   driver: sqlite3
   # Path is relative to the mount point in the container
   connectionString: "file:/app/data/database/video-to-podcast-service.db"
 
-# Cookies configuration for YouTube authentication
+# Cookies configuration for YouTube authentication (API component only)
 cookies:
   enabled: false
   # -- Path is relative to the mount point in the container
@@ -129,7 +225,7 @@ cookies:
   # Note: secretName takes precedence over cookieContent
   secretName: ""
 
-# -- Media configuration
+# -- Media configuration (API component only)
 media:
   # Paths are relative to the mount point in the container
   mediaPath: "/app/data/resources/media"
@@ -144,7 +240,7 @@ tolerations: []
 
 affinity: {}
 
-# -- yt-dlp configuration
+# -- yt-dlp configuration (API component only)
 ytDlp:
   # -- Pull the nightly build of yt-dlp instead of the version baked into the image.
   # The initContainer runs as root and writes the binary to a dedicated PVC that is

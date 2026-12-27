@@ -1,0 +1,21 @@
+# UI image: a minimal, dependency-isolated static binary.
+# The UI is a pure HTTP client of the API (no CGO, no sqlite, no ffmpeg/yt-dlp),
+# so it builds statically and ships on a tiny distroless base.
+
+# Build stage
+FROM golang:1.27.4-alpine3.23 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . ./
+# Static, CGO-free build — the UI has no C dependencies.
+RUN CGO_ENABLED=0 go build -o /out/ui -ldflags="-s -w" ./cmd/ui
+
+# Runtime stage: distroless static (CA certs + nonroot user, nothing else)
+FROM gcr.io/distroless/static-debian12:nonroot
+WORKDIR /app
+COPY --from=build /out/ui ./ui
+# Config file is read at startup; API_BASE_URL is typically set via env.
+COPY config/config.yaml ./config/config.yaml
+USER nonroot:nonroot
+ENTRYPOINT ["./ui"]

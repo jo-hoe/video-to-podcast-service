@@ -34,6 +34,24 @@ paths:
                   type: string
         '500':
           description: Failed to get feeds
+  /v1/items:
+    get:
+      summary: List podcast items as JSON (consumed by the UI)
+      description: >
+        Returns podcast items newest-first (capped), with feed and audio links
+        built server-side from the configured public base URL. This is the UI's
+        data source.
+      responses:
+        '200':
+          description: List of podcast items
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Item'
+        '500':
+          description: Failed to get items
   /v1/feeds/{feedTitle}/rss.xml:
     get:
       summary: Get RSS feed for a given feed title
@@ -127,6 +145,31 @@ paths:
                 $ref: '#/components/schemas/HealthResponse'
 components:
   schemas:
+    Item:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        author:
+          type: string
+        thumbnail:
+          type: string
+        video_url:
+          type: string
+        duration_in_milliseconds:
+          type: integer
+          format: int64
+        audio_file_path:
+          type: string
+        feed_link:
+          type: string
+        audio_link:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
     DownloadItems:
       type: object
       properties:

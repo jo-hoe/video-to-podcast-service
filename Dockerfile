@@ -15,7 +15,7 @@ RUN apk add --no-cache build-base sqlite-dev
 COPY . ./
 
 # Build with CGO (required for sqlite dependency) and output to a specific location
-RUN CGO_ENABLED=1 go build -o /out/app -ldflags="-s -w" ./
+RUN CGO_ENABLED=1 go build -o /out/app -ldflags="-s -w" ./cmd/server
 
 # Test stage: run unit tests inside the build environment (CGO + sqlite available).
 # Use Dockerfile.test + docker-compose.test.yml for the full integration test suite.

@@ -1,6 +1,9 @@
 {{- if .Values.ingress.enabled -}}
 {{- $fullName := include "video-to-podcast-service.fullname" . -}}
-{{- $svcPort := .Values.service.port -}}
+{{- $apiSvcName := include "video-to-podcast-service.api.name" . -}}
+{{- $apiSvcPort := .Values.api.service.port -}}
+{{- $uiSvcName := include "video-to-podcast-service.ui.name" . -}}
+{{- $uiSvcPort := .Values.ui.service.port -}}
 {{- if and .Values.ingress.className (not (semverCompare ">=1.18-0" .Capabilities.KubeVersion.GitVersion)) }}
   {{- if not (hasKey .Values.ingress.annotations "kubernetes.io/ingress.class") }}
   {{- $_ := set .Values.ingress.annotations "kubernetes.io/ingress.class" .Values.ingress.className}}
@@ -42,6 +45,12 @@ spec:
       http:
         paths:
           {{- range .paths }}
+          {{- $svcName := $uiSvcName -}}
+          {{- $svcPort := $uiSvcPort -}}
+          {{- if eq (.service | default "ui") "api" -}}
+          {{- $svcName = $apiSvcName -}}
+          {{- $svcPort = $apiSvcPort -}}
+          {{- end }}
           - path: {{ .path }}
             {{- if and .pathType (semverCompare ">=1.18-0" $.Capabilities.KubeVersion.GitVersion) }}
             pathType: {{ .pathType }}
@@ -49,11 +58,11 @@ spec:
             backend:
               {{- if semverCompare ">=1.19-0" $.Capabilities.KubeVersion.GitVersion }}
               service:
-                name: {{ $fullName }}
+                name: {{ $svcName }}
                 port:
                   number: {{ $svcPort }}
               {{- else }}
-              serviceName: {{ $fullName }}
+              serviceName: {{ $svcName }}
               servicePort: {{ $svcPort }}
               {{- end }}
           {{- end }}
