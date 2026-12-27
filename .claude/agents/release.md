@@ -76,8 +76,8 @@ git status --short   # also inspect the uncommitted working tree
 
 **Determine release type from the diff AND the working tree:**
 - **No release needed** — only non-app, non-chart files changed (e.g. `.claude/`, docs, CI config). Skip the bump and tag steps, but still land any uncommitted working-tree changes via the Step 4 PR flow (no version bump in that PR). Report: `[Step 1/6] No version bump needed — opening PR for non-release changes.`
-- **Full release** — app code changed (`cmd/`, `internal/`, `go.mod`, `go.sum`, `Dockerfile`, `Dockerfile.ui`). Bumps both `version` and `appVersion`. Pushes a new semver tag to trigger `Release Image` (which builds both the api and ui images).
-- **Chart-only release** — only chart templates/values changed (`charts/`), no app code changes. Bumps only `version`, keeps `appVersion`. No new tag pushed.
+- **Full release** — app code changed (`cmd/`, `internal/`, `go.mod`, `go.sum`, `Dockerfile`, `Dockerfile.ui`). Bumps both `version` and `appVersion`. Pushes a new semver tag to trigger the `Release` workflow (which builds both the api and ui images, then publishes the chart).
+- **Chart-only release** — only chart templates/values changed (`charts/`), no app code changes. Bumps only `version`, keeps `appVersion`. Still pushes a `v<version>` tag: the `Release` workflow is now the only chart-publish trigger (the images job re-runs harmlessly for the unchanged appVersion, then the chart publishes).
 
 Confirm the target version with the user if it is not obvious from the changes.
 
@@ -242,76 +242,72 @@ git switch main && git pull --ff-only origin main
 
 Report: `[Step 4/6] ✓ PR #<n> merged to main (CI green)`
 
-> **Chart-only release:** the merge to `main` is the only trigger needed — the
-> `Release Charts` workflow fires on the push to `main`. Skip Step 4b (no new
-> image) and go to Step 5.
+> **Both release types now publish via the single `Release` workflow on the
+> `v<new-version>` tag** (Step 4b). Chart publishing is no longer merge-triggered —
+> it is gated behind the image build inside that one workflow. So even a chart-only
+> release must push the tag to publish the chart.
 
-### Step 4b — Full release only: tag merged main, wait for the image, confirm
+### Step 4b — Tag merged main and wait for the Release workflow (images → chart)
 
-Report: `[Step 4b/6] Tagging merged main and waiting for image build...`
+Report: `[Step 4b/6] Tagging merged main and waiting for the Release workflow...`
 
-Skip this step entirely for chart-only releases.
+> **Ordering invariant (image-before-chart):** the single `Release` workflow
+> (`.github/workflows/release.yml`) triggers on the `v<new-version>` tag. It builds
+> BOTH images (api + ui, a matrix `images` job) and then publishes the Helm chart in
+> a `chart` job gated with `needs: images`. So the images are always pushed to GHCR
+> before the chart that references them is published — a freshly published chart
+> never points at a missing image tag. The whole run's conclusion is `success` only
+> if the images matrix AND the chart job pass, so waiting on the single run confirms
+> the entire release. For a chart-only release the images job still runs (rebuilding
+> the same appVersion images is harmless) before the chart publishes.
 
-> **Ordering invariant:** the chart's `appVersion` makes the deployments pull
-> `ghcr.io/jo-hoe/video-to-podcast-service:<appVersion>` (API) and
-> `ghcr.io/jo-hoe/video-to-podcast-service-ui:<appVersion>` (UI). Both images are
-> built **only** by the `v<new-version>` tag push (`Release Image`, which builds
-> them as a two-job matrix). The `Release Charts` publish already fired when the PR
-> merged — but a fresh install only breaks if an image is missing when someone
-> pulls, so the image build must reach `success`. Because the run's conclusion is
-> `success` only when BOTH matrix jobs (api + ui) pass, waiting on the run covers
-> both images. Tag immediately after merge and confirm the image build before
-> telling the user the release is done.
-
-Tag the merged `main` HEAD (which now contains the app code) and push the tag:
+Tag the merged `main` HEAD and push the tag:
 ```bash
 git switch main && git pull --ff-only origin main
 git tag v<new-version>
-git push origin v<new-version>        # triggers Release Image (builds api + ui images)
+git push origin v<new-version>        # triggers the Release workflow (images -> chart)
 ```
 
-Wait for the image build (the `Release Image` run on the `v<new-version>` tag ref)
-to reach `completed/success`, as a **background task**, obeying the polling rules.
-The run contains two matrix jobs (api and ui); its conclusion is `success` only if
-both pass, so a single run wait confirms both images:
+Wait for the `Release` run on the `v<new-version>` tag ref to reach
+`completed/success`, as a **background task**, obeying the polling rules:
 ```bash
 RUN_ID=$(timeout 25 gh run list --repo jo-hoe/video-to-podcast-service --branch v<new-version> \
-  --workflow "Release Image" --limit 1 --json databaseId -q '.[0].databaseId')
+  --workflow "Release" --limit 1 --json databaseId -q '.[0].databaseId')
 for i in $(seq 1 12); do
   S=$(timeout 25 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --json status -q .status 2>/dev/null)
   C=$(timeout 25 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --json conclusion -q .conclusion 2>/dev/null)
-  echo "[Step 4b/6] Poll $i/12 — image (api+ui matrix): ${S:-?}/${C:-pending}"
-  [ "$S" = "completed" ] && [ "$C" = "success" ] && { echo "IMAGES_OK"; break; }
+  echo "[Step 4b/6] Poll $i/12 — Release (images+chart): ${S:-?}/${C:-pending}"
+  [ "$S" = "completed" ] && [ "$C" = "success" ] && { echo "RELEASE_OK"; break; }
   if [ "$S" = "completed" ] && [ "$C" != "success" ]; then
-    echo "image build failed: $C"; gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --log-failed 2>&1 | tail -40; exit 1
+    echo "release workflow failed: $C"; gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --log-failed 2>&1 | tail -40; exit 1
   fi
   [ "$i" -eq 12 ] && { echo "[Step 4b/6] ✗ ceiling reached"; exit 1; }
   sleep 30
 done
 ```
 
-Report: `[Step 4b/6] ✓ Images v<new-version> built (api + ui)`
+Report: `[Step 4b/6] ✓ Release workflow green — images (api + ui) pushed, then chart published`
 
-### Step 5 — Babysit chart publish
+### Step 5 — Confirm the chart job within the Release run
 
-Report: `[Step 5/6] Waiting for Release Charts (bounded)...`
+Report: `[Step 5/6] Confirming chart publish within the Release run...`
 
-The merge to `main` triggered `Release Charts` (and the main-branch `test`).
-Track `Release Charts` with a bounded, backgrounded poll (polling rules apply;
-status/conclusion as separate fields):
+The chart is published by the `chart` job of the same `Release` run that Step 4b
+waited on (gated `needs: images`). Since the run reached `success`, the chart job
+succeeded. Confirm the published chart job's conclusion explicitly for the report:
 ```bash
 for i in $(seq 1 12); do
-  rc_s=$(timeout 25 gh run list --repo jo-hoe/video-to-podcast-service --workflow "Release Charts" --limit 1 --json status -q '.[0].status' 2>/dev/null)
-  rc_c=$(timeout 25 gh run list --repo jo-hoe/video-to-podcast-service --workflow "Release Charts" --limit 1 --json conclusion -q '.[0].conclusion' 2>/dev/null)
-  echo "[Step 5/6] Poll $i/12 — chart: ${rc_s:-?}/${rc_c:-pending}"
+  rc_s=$(timeout 25 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --json status -q .status 2>/dev/null)
+  rc_c=$(timeout 25 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --json conclusion -q .conclusion 2>/dev/null)
+  echo "[Step 5/6] Poll $i/12 — chart (in Release run): ${rc_s:-?}/${rc_c:-pending}"
   [ "$rc_s" = "completed" ] && { echo "CHART=$rc_c"; break; }
   [ "$i" -eq 12 ] && { echo "[Step 5/6] ✗ ceiling reached"; break; }
   sleep 30
 done
 ```
-If `Release Charts` shows `failure`, fetch logs and stop:
+If the chart job shows `failure`, fetch logs and stop:
 ```bash
-timeout 60 gh run view <id> --repo jo-hoe/video-to-podcast-service --log-failed
+timeout 60 gh run view "$RUN_ID" --repo jo-hoe/video-to-podcast-service --log-failed
 ```
 
 Report: `[Step 5/6] ✓ Chart publish completed`
@@ -321,8 +317,8 @@ Report: `[Step 5/6] ✓ Chart publish completed`
 Report: `[Step 6/6] Verifying published artifacts...`
 
 Verify the chart was published. This repo does **not** publish charts to the OCI
-registry — `Release Charts` uses the classic chart-releaser flow, which creates a
-GitHub Release and updates the gh-pages Helm index. (Do NOT use
+registry — the `Release` workflow's chart job uses the classic chart-releaser flow,
+which creates a GitHub Release and updates the gh-pages Helm index. (Do NOT use
 `helm show chart oci://...` — there is no OCI chart package for this repo; it
 returns "not found" for every version.)
 
