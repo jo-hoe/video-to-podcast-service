@@ -27,6 +27,21 @@ services:
     depends_on:
       - bgutil-pot-provider
 
+  # The UI: a separate, minimal container that talks to the API over HTTP.
+  video-to-podcast-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.ui
+    image: video-to-podcast-service-ui
+    ports:
+      - "8081:8081"
+    environment:
+      PORT: "8081"
+      # Reach the API by its compose service name (server-side call).
+      API_BASE_URL: "http://video-to-podcast-service:8080"
+    depends_on:
+      - video-to-podcast-service
+
   # Supplies Proof-of-Origin tokens to yt-dlp via the bgutil plugin.
   # If this service is down, yt-dlp falls back gracefully to running without
   # a PO token — no hard dependency. Remove this service to disable PO tokens.

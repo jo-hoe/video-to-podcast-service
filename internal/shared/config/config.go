@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -59,35 +60,54 @@ type Media struct {
 
 var globalConfig *Config
 
-// LoadConfig loads configuration from the specified YAML file
+// LoadConfig loads configuration for the API server: it parses the YAML, applies
+// defaults, resolves persistence paths to absolute paths, and creates the data
+// directories. Use LoadConfigUI for the UI, which must not touch the filesystem.
 func LoadConfig(configPath string) (*Config, error) {
-	// Read the config file
+	config, err := parseConfig(configPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// Convert relative paths to absolute paths and create data directories.
+	if err := makePathsAbsolute(config, filepath.Dir(configPath)); err != nil {
+		return nil, fmt.Errorf("failed to resolve paths: %w", err)
+	}
+
+	logLoadedConfig(config)
+	globalConfig = config
+	return config, nil
+}
+
+// LoadConfigUI loads configuration for the UI server. The UI is a stateless HTTP
+// client of the API, so this intentionally skips persistence-path resolution and
+// directory creation — the UI container has no data volumes and runs read-only.
+func LoadConfigUI(configPath string) (*Config, error) {
+	config, err := parseConfig(configPath)
+	if err != nil {
+		return nil, err
+	}
+	logLoadedConfig(config)
+	globalConfig = config
+	return config, nil
+}
+
+// parseConfig reads and parses the YAML config and applies defaults, without any
+// filesystem side effects.
+func parseConfig(configPath string) (*Config, error) {
 	data, err := os.ReadFile(configPath) //nolint:gosec // G304: path is internal/controlled
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file %s: %w", configPath, err)
 	}
 
-	// Parse YAML
 	var config Config
-	err = yaml.Unmarshal(data, &config)
-	if err != nil {
+	if err := yaml.Unmarshal(data, &config); err != nil {
 		return nil, fmt.Errorf("failed to parse config file %s: %w", configPath, err)
 	}
 
-	// Set default values for missing configuration
 	if err := setDefaults(&config); err != nil {
 		return nil, fmt.Errorf("failed to set default values: %w", err)
 	}
-
-	// Convert relative paths to absolute paths
-	if err := makePathsAbsolute(&config, filepath.Dir(configPath)); err != nil {
-		return nil, fmt.Errorf("failed to resolve paths: %w", err)
-	}
-
-	// Log the loaded configuration
-	logLoadedConfig(&config)
-
-	globalConfig = &config
 	return &config, nil
 }
 
@@ -173,6 +193,13 @@ func extractPathFromConnectionString(connectionString string) string {
 
 // setDefaults sets default values for configuration fields that weren't specified
 func setDefaults(config *Config) error {
+	// Allow the listen port to be overridden via env (used by compose/k8s so the
+	// UI and API containers can each pick their port without separate config files).
+	if env := strings.TrimSpace(os.Getenv("PORT")); env != "" {
+		if p, err := strconv.Atoi(env); err == nil && p > 0 {
+			config.Port = p
+		}
+	}
 	// Set default port if not specified
 	if config.Port == 0 {
 		config.Port = 8080

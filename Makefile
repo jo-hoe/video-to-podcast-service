@@ -6,8 +6,9 @@ ROOT_DIR := $(dir $(realpath $(lastword $(MAKEFILE_LIST))))
 .DEFAULT_GOAL := start-docker
 
 .PHONY: build
-build: ## build binary
-	go build ${ROOT_DIR}
+build: ## build both binaries (api + ui)
+	go build -o ${ROOT_DIR}bin/server ${ROOT_DIR}cmd/server
+	CGO_ENABLED=0 go build -o ${ROOT_DIR}bin/ui ${ROOT_DIR}cmd/ui
 
 .PHONY: update
 update: ## pulls git repo
@@ -30,26 +31,35 @@ install-hooks: ## install git hooks
 # K3d cluster management
 IMAGE_NAME := video-to-podcast-service
 IMAGE_VERSION := 1.0.0
+# Push to the registry via a host-resolvable name; the cluster nodes pull the
+# same registry via its k3d name (REGISTRY_CLUSTER), which they resolve internally.
+REGISTRY_PUSH := localhost:5000
+REGISTRY_CLUSTER := registry.localhost:5000
 
 .PHONY: create-cluster
 create-cluster:
 	@k3d cluster create --config ${ROOT_DIR}k3d/podcastcluster.yaml
 
 .PHONY: build-and-push
-build-and-push: ## build and push docker image to local registry
+build-and-push: ## build and push both docker images (api + ui) to local registry
 	@docker build -f ${ROOT_DIR}Dockerfile . -t ${IMAGE_NAME}
-	@docker tag ${IMAGE_NAME} localhost:5000/${IMAGE_NAME}:${IMAGE_VERSION}
-	@docker push localhost:5000/${IMAGE_NAME}:${IMAGE_VERSION}
+	@docker tag ${IMAGE_NAME} ${REGISTRY_PUSH}/${IMAGE_NAME}:${IMAGE_VERSION}
+	@docker push ${REGISTRY_PUSH}/${IMAGE_NAME}:${IMAGE_VERSION}
+	@docker build -f ${ROOT_DIR}Dockerfile.ui . -t ${IMAGE_NAME}-ui
+	@docker tag ${IMAGE_NAME}-ui ${REGISTRY_PUSH}/${IMAGE_NAME}-ui:${IMAGE_VERSION}
+	@docker push ${REGISTRY_PUSH}/${IMAGE_NAME}-ui:${IMAGE_VERSION}
 
 .PHONY: deploy-helm
 deploy-helm:
-	@helm install videopodcast --set service.enabled=true \
-	                           --set service.type=LoadBalancer \
-	                           --set service.port=8081 \
-	                           --set service.targetPort=8080 \
-	                           --set image.repository=registry.localhost:5000/${IMAGE_NAME} \
-	                           --set image.tag=${IMAGE_VERSION} \
-	                           ${ROOT_DIR}charts/video-to-podcast-service
+	@helm install videopodcast \
+	    --set api.image.repository=${REGISTRY_CLUSTER}/${IMAGE_NAME} \
+	    --set api.image.tag=${IMAGE_VERSION} \
+	    --set api.image.pullPolicy=Always \
+	    --set ui.image.repository=${REGISTRY_CLUSTER}/${IMAGE_NAME}-ui \
+	    --set ui.image.tag=${IMAGE_VERSION} \
+	    --set ui.image.pullPolicy=Always \
+	    --set ingress.enabled=true \
+	    ${ROOT_DIR}charts/video-to-podcast-service
 
 .PHONY: start-k3d
 start-k3d: create-cluster build-and-push deploy-helm ## starts k3d and deploys local image with loadbalancer

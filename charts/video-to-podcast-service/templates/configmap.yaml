@@ -6,7 +6,7 @@ metadata:
     {{- include "video-to-podcast-service.labels" . | nindent 4 }}
 data:
   config.yaml: |
-    port: {{ .Values.service.targetPort | default .Values.service.port }}
+    port: {{ .Values.api.service.targetPort | default .Values.api.service.port }}
     logLevel: {{ .Values.logLevel }}
     persistence:
       database:

@@ -29,7 +29,7 @@ func main() {
 	slog.SetDefault(slog.New(tmpHandler))
 
 	configPath := getConfigPath()
-	cfg, err := config.LoadConfig(configPath)
+	cfg, err := config.LoadConfigUI(configPath)
 	if err != nil {
 		slog.Error("Failed to load config", "path", configPath, "err", err)
 		panic(err)

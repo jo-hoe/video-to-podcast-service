@@ -2,34 +2,39 @@
 {{- if .Values.ingress.enabled }}
 {{- range $host := .Values.ingress.hosts }}
   {{- range .paths }}
-  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}{{ .path }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}{{ .path }}  ->  {{ .service | default "ui" }}
   {{- end }}
 {{- end }}
-{{- else if contains "NodePort" .Values.service.type }}
-  export NODE_PORT=$(kubectl get --namespace {{ .Release.Namespace }} -o jsonpath="{.spec.ports[0].nodePort}" services {{ include "video-to-podcast-service.fullname" . }})
+
+  A single ingress host serves both components:
+  - UI  at  /    (service {{ include "video-to-podcast-service.ui.name" . }})
+  - API at  /v1  and  /health    (service {{ include "video-to-podcast-service.api.name" . }})
+{{- else if contains "NodePort" .Values.api.service.type }}
+  export NODE_PORT=$(kubectl get --namespace {{ .Release.Namespace }} -o jsonpath="{.spec.ports[0].nodePort}" services {{ include "video-to-podcast-service.api.name" . }})
   export NODE_IP=$(kubectl get nodes --namespace {{ .Release.Namespace }} -o jsonpath="{.items[0].status.addresses[0].address}")
   echo http://$NODE_IP:$NODE_PORT
-{{- else if contains "LoadBalancer" .Values.service.type }}
+{{- else if contains "LoadBalancer" .Values.api.service.type }}
      NOTE: It may take a few minutes for the LoadBalancer IP to be available.
-           You can watch the status of by running 'kubectl get --namespace {{ .Release.Namespace }} svc -w {{ include "video-to-podcast-service.fullname" . }}'
-  export SERVICE_IP=$(kubectl get svc --namespace {{ .Release.Namespace }} {{ include "video-to-podcast-service.fullname" . }} --template "{{"{{ range (index .status.loadBalancer.ingress 0) }}{{.}}{{ end }}"}}")
-  echo http://$SERVICE_IP:{{ .Values.service.port }}
-{{- else if contains "ClusterIP" .Values.service.type }}
-  export POD_NAME=$(kubectl get pods --namespace {{ .Release.Namespace }} -l "app.kubernetes.io/name={{ include "video-to-podcast-service.name" . }},app.kubernetes.io/instance={{ .Release.Name }}" -o jsonpath="{.items[0].metadata.name}")
+           You can watch the status of by running 'kubectl get --namespace {{ .Release.Namespace }} svc -w {{ include "video-to-podcast-service.api.name" . }}'
+  export SERVICE_IP=$(kubectl get svc --namespace {{ .Release.Namespace }} {{ include "video-to-podcast-service.api.name" . }} --template "{{"{{ range (index .status.loadBalancer.ingress 0) }}{{.}}{{ end }}"}}")
+  echo http://$SERVICE_IP:{{ .Values.api.service.port }}
+{{- else if contains "ClusterIP" .Values.api.service.type }}
+  export POD_NAME=$(kubectl get pods --namespace {{ .Release.Namespace }} -l "app.kubernetes.io/name={{ include "video-to-podcast-service.name" . }},app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=ui" -o jsonpath="{.items[0].metadata.name}")
   export CONTAINER_PORT=$(kubectl get pod --namespace {{ .Release.Namespace }} $POD_NAME -o jsonpath="{.spec.containers[0].ports[0].containerPort}")
-  echo "Visit http://127.0.0.1:8080 to use your application"
+  echo "Visit http://127.0.0.1:8080 to use the UI"
   kubectl --namespace {{ .Release.Namespace }} port-forward $POD_NAME 8080:$CONTAINER_PORT
 {{- end }}
 
-2. The video-to-podcast-service is now running!
-   - API documentation is available at: /swagger
-   - Health endpoint: /health
+2. The video-to-podcast-service is now running as two components (api + ui)!
+   - UI is served at:        /
+   - API documentation at:   /v1/swagger
+   - API health endpoint:    /health
 {{- if .Values.persistence.enabled }}
-   - Data is persisted to: {{ .Values.persistence.existingClaim | default (printf "%s-data" (include "video-to-podcast-service.fullname" .)) }}
+   - API data is persisted to: {{ .Values.persistence.existingClaim | default (printf "%s-data" (include "video-to-podcast-service.fullname" .)) }}
 {{- else }}
 
    ⚠️  WARNING: Persistence is DISABLED!
-   - All data (database, media files, cookies) will be LOST on pod restart
+   - All API data (database, media files, cookies) will be LOST on pod restart
    - This configuration is suitable for testing only
    - To enable persistence, set persistence.enabled=true in your values
    - Example: helm upgrade {{ .Release.Name }} ./charts/video-to-podcast-service --set persistence.enabled=true

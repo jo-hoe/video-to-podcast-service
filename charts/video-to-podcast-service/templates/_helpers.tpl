@@ -51,6 +51,51 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
+Component names. The chart ships two independently-deployable components (api, ui)
+served under a single ingress. Each gets a distinct resource name suffix.
+*/}}
+{{- define "video-to-podcast-service.api.name" -}}
+{{- printf "%s-api" (include "video-to-podcast-service.fullname" .) -}}
+{{- end }}
+
+{{- define "video-to-podcast-service.ui.name" -}}
+{{- printf "%s-ui" (include "video-to-podcast-service.fullname" .) -}}
+{{- end }}
+
+{{/*
+API selector labels — include a component label so the api and ui deployments
+never cross-select each other's pods.
+*/}}
+{{- define "video-to-podcast-service.api.selectorLabels" -}}
+{{ include "video-to-podcast-service.selectorLabels" . }}
+app.kubernetes.io/component: api
+{{- end }}
+
+{{/*
+UI selector labels.
+*/}}
+{{- define "video-to-podcast-service.ui.selectorLabels" -}}
+{{ include "video-to-podcast-service.selectorLabels" . }}
+app.kubernetes.io/component: ui
+{{- end }}
+
+{{/*
+API labels (common labels + api component).
+*/}}
+{{- define "video-to-podcast-service.api.labels" -}}
+{{ include "video-to-podcast-service.labels" . }}
+app.kubernetes.io/component: api
+{{- end }}
+
+{{/*
+UI labels (common labels + ui component).
+*/}}
+{{- define "video-to-podcast-service.ui.labels" -}}
+{{ include "video-to-podcast-service.labels" . }}
+app.kubernetes.io/component: ui
+{{- end }}
+
+{{/*
 Create the name of the service account to use
 */}}
 {{- define "video-to-podcast-service.serviceAccountName" -}}
