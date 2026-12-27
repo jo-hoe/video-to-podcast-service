@@ -19,6 +19,7 @@ data:
         mediaPath: {{ .Values.media.mediaPath }}
         tempPath: {{ .Values.media.tempPath }}
         maxParallelDownloads: {{ .Values.media.maxParallelDownloads }}
+        maxParallelProcessing: {{ .Values.media.maxParallelProcessing }}
         allowPartialDownloads: {{ .Values.media.allowPartialDownloads }}
     ytDlp:
       verbose: {{ .Values.ytDlp.verbose }}

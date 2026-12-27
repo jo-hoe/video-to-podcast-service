@@ -49,6 +49,7 @@ type Media struct {
 	MediaPath             string `yaml:"mediaPath"`
 	TempPath              string `yaml:"tempPath"`
 	MaxParallelDownloads  int    `yaml:"maxParallelDownloads"`
+	MaxParallelProcessing int    `yaml:"maxParallelProcessing"`
 	AllowPartialDownloads bool   `yaml:"allowPartialDownloads"`
 }
 
@@ -203,6 +204,10 @@ func setDefaults(config *Config) error {
 	if config.Persistence.Media.MaxParallelDownloads <= 0 {
 		config.Persistence.Media.MaxParallelDownloads = 1
 	}
+	// Set default max parallel processing if not specified or invalid
+	if config.Persistence.Media.MaxParallelProcessing <= 0 {
+		config.Persistence.Media.MaxParallelProcessing = 1
+	}
 
 	return nil
 }
@@ -220,6 +225,7 @@ func logLoadedConfig(config *Config) {
 	slog.Info("Media Path", "value", config.Persistence.Media.MediaPath)
 	slog.Info("Temp Path", "value", config.Persistence.Media.TempPath)
 	slog.Info("Max Parallel Downloads", "value", config.Persistence.Media.MaxParallelDownloads)
+	slog.Info("Max Parallel Processing", "value", config.Persistence.Media.MaxParallelProcessing)
 	slog.Info("Allow Partial Downloads", "value", config.Persistence.Media.AllowPartialDownloads)
 	slog.Info("yt-dlp Verbose", "value", config.YtDlp.Verbose)
 	slog.Info("============================")
