@@ -102,17 +102,45 @@ Report: `[Step 2/6] ✓ Chart.yaml updated`
 Report: `[Step 3/6] Running integration tests...`
 
 Run the full test suite via Docker (includes CGO, ffmpeg, yt-dlp, and bgutil sidecar)
-so the PR starts from a known-good state:
+so the PR starts from a known-good state. Use `docker compose` (NOT a raw
+`docker build`) — it builds AND runs the test container in one shot.
+
+> **Transient-failure rule (prevents silent multi-minute hangs).** The Docker
+> build's `go mod download` pulls modules from `proxy.golang.org`, which
+> intermittently returns `stream error ... INTERNAL_ERROR` / HTTP/2 resets. That
+> is a **network blip, not a code failure** — and because `go mod download` can
+> stall for 10+ minutes before erroring, an un-retried failure looks exactly like
+> a hung release. So ALWAYS run the test build through a bounded retry-with-backoff
+> loop, and distinguish transient network errors (retry) from real test failures
+> (stop immediately — retrying won't help):
+
 ```bash
-docker compose -f docker-compose.test.yml up --build --abort-on-container-exit
+LOG=.release-test.log
+ok=0
+for attempt in 1 2 3; do
+  echo "[Step 3/6] Test build attempt $attempt/3..."
+  docker compose -f docker-compose.test.yml up --build --abort-on-container-exit >"$LOG" 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ]; then ok=1; break; fi
+  # Real test failures (non-zero test container, assertions) must NOT be retried.
+  if grep -qiE 'FAIL|--- FAIL|test container .* exited|assertion' "$LOG" \
+     && ! grep -qiE 'stream error|INTERNAL_ERROR|TLS handshake|i/o timeout|connection reset|proxy\.golang\.org.*read' "$LOG"; then
+    echo "[Step 3/6] ✗ Real test failure — not retrying."; break
+  fi
+  # Otherwise treat as a transient network/build blip and back off.
+  echo "[Step 3/6] Attempt $attempt failed (likely transient). Last lines:"; tail -15 "$LOG"
+  docker compose -f docker-compose.test.yml down >/dev/null 2>&1
+  [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+done
 ```
 
-Check the exit code of the `test` container. If any test fails, report the failure
-and stop. Do not open a PR with failing local tests.
+Check `$ok`. If it is not `1`, report the failure (`tail -40 "$LOG"`) and stop —
+do not open a PR with failing local tests.
 
-Clean up after:
+Clean up after (always):
 ```bash
 docker compose -f docker-compose.test.yml down
+rm -f .release-test.log
 ```
 
 Report: `[Step 3/6] ✓ All tests passed`
