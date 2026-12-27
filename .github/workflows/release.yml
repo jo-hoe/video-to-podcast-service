@@ -1,0 +1,94 @@
+# Single tag-driven release pipeline: build BOTH images first, then publish the
+# chart only after the images exist. This guarantees image-before-chart so a
+# freshly published chart never references an image tag that is not yet in GHCR.
+#
+# Replaces the previous split where chart-release.yml fired on merge to main
+# (before the image tag was pushed) and image.yml fired on the tag.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  images:
+    name: Build and push images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          # API image: ghcr.io/<repo>
+          - suffix: ""
+            dockerfile: Dockerfile
+          # UI image: ghcr.io/<repo>-ui
+          - suffix: "-ui"
+            dockerfile: Dockerfile.ui
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata (tags, labels) for Docker
+        id: metadata
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ matrix.suffix }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: ${{ steps.metadata.outputs.labels }}
+
+  chart:
+    name: Publish Helm chart
+    # Gate the chart publish on BOTH images building successfully. This is the
+    # image-before-chart ordering guarantee: the job only runs once `images`
+    # (the whole matrix) has succeeded.
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "$GITHUB_ACTOR"
+          git config user.email "$GITHUB_ACTOR@users.noreply.github.com"
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+
+      # chart-releaser packages charts whose version has no matching GitHub
+      # Release yet and publishes them to the gh-pages Helm index. It keys off
+      # the Chart.yaml version (independent of the git tag), so running it on the
+      # tag push is fine as long as the checkout has full history (fetch-depth: 0)
+      # and gh-pages exists. It is a no-op when the chart version is unchanged.
+      - name: Run chart-releaser
+        uses: helm/chart-releaser-action@v1.9.0
+        env:
+          CR_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
