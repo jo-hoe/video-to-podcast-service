@@ -46,6 +46,13 @@ Obey them everywhere you wait on CI:
   result, or react to its completion notification. Do not foreground-poll for
   more than one quick status check.
 - Treat an empty/`null` conclusion as `pending`, never as an error.
+- **A backgrounded shell can silently no-op.** If you launch a long `docker
+  compose` (or any build) in the background, confirm it is actually progressing
+  before waiting on it: its output file must advance beyond the first echoed
+  line, and `docker compose ps` / `docker ps` must show the container building or
+  running. An output file that stops at the first `echo` with no containers means
+  the command never executed — stop it, do not wait on it, and relaunch. Never
+  infer a test or build result from a stalled or empty log.
 
 Reusable status snippet (status + conclusion as separate fields, no `//`):
 ```bash
@@ -105,6 +112,16 @@ Run the full test suite via Docker (includes CGO, ffmpeg, yt-dlp, and bgutil sid
 so the PR starts from a known-good state. Use `docker compose` (NOT a raw
 `docker build`) — it builds AND runs the test container in one shot.
 
+> **Freshness invariant — never test a stale image.** A pre-existing
+> `video-to-podcast-service-test` image may predate the code being released, so a
+> pass on it proves nothing. Every attempt MUST build from the current tree with
+> **no cached application layers**: use `up --build` together with
+> `--force-recreate`, and `build --no-cache` on the first attempt (a cached
+> `go build`/`COPY` layer is exactly what hides a stale binary). Before trusting a
+> green result, confirm from the log that the test container actually **ran**
+> (test output present, container exited 0) — do not infer success from an empty
+> or truncated log.
+
 > **Transient-failure rule (prevents silent multi-minute hangs).** The Docker
 > build's `go mod download` pulls modules from `proxy.golang.org`, which
 > intermittently returns `stream error ... INTERNAL_ERROR` / HTTP/2 resets. That
@@ -116,10 +133,16 @@ so the PR starts from a known-good state. Use `docker compose` (NOT a raw
 
 ```bash
 LOG=.release-test.log
+echo "HEAD under test: $(git rev-parse --short HEAD)"
+docker compose -f docker-compose.test.yml down -v >/dev/null 2>&1   # no stale containers/volumes
 ok=0
 for attempt in 1 2 3; do
-  echo "[Step 3/6] Test build attempt $attempt/3..."
-  docker compose -f docker-compose.test.yml up --build --abort-on-container-exit >"$LOG" 2>&1
+  echo "[Step 3/6] Test build attempt $attempt/3 (HEAD $(git rev-parse --short HEAD))..."
+  # Build fresh so a cached layer can never hide a stale binary. --no-cache on the
+  # first attempt; --force-recreate so containers are never reused from a prior run.
+  nocache=""; [ "$attempt" -eq 1 ] && nocache="--no-cache"
+  docker compose -f docker-compose.test.yml build $nocache >"$LOG" 2>&1 \
+    && docker compose -f docker-compose.test.yml up --force-recreate --abort-on-container-exit >>"$LOG" 2>&1
   rc=$?
   if [ "$rc" -eq 0 ]; then ok=1; break; fi
   # Real test failures (non-zero test container, assertions) must NOT be retried.
@@ -129,17 +152,23 @@ for attempt in 1 2 3; do
   fi
   # Otherwise treat as a transient network/build blip and back off.
   echo "[Step 3/6] Attempt $attempt failed (likely transient). Last lines:"; tail -15 "$LOG"
-  docker compose -f docker-compose.test.yml down >/dev/null 2>&1
+  docker compose -f docker-compose.test.yml down -v >/dev/null 2>&1
   [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
 done
 ```
 
+Before trusting `$ok`, confirm the test container actually executed — the log must
+show test output (e.g. `ok ` / `PASS` / `--- PASS` lines or the test binary's
+summary), not just a successful build. A build that succeeds but runs no tests is
+NOT a pass.
+
 Check `$ok`. If it is not `1`, report the failure (`tail -40 "$LOG"`) and stop —
 do not open a PR with failing local tests.
 
-Clean up after (always):
+Clean up after — **always, on every exit path** (pass, real failure, or abort), so
+no test containers, volumes, or networks are left orphaned:
 ```bash
-docker compose -f docker-compose.test.yml down
+docker compose -f docker-compose.test.yml down -v
 rm -f .release-test.log
 ```
 
