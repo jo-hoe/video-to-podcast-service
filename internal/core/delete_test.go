@@ -23,11 +23,11 @@ func TestDeletePodcastItem_UnknownID_ReturnsError(t *testing.T) {
 func TestDeletePodcastItem_RemovesFileAndEmptyDir(t *testing.T) {
 	root := t.TempDir()
 	feedDir := filepath.Join(root, "channel")
-	if err := os.MkdirAll(feedDir, 0755); err != nil {
+	if err := os.MkdirAll(feedDir, 0750); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	audioPath := filepath.Join(feedDir, "episode.mp3")
-	if err := os.WriteFile(audioPath, []byte("audio"), 0644); err != nil {
+	if err := os.WriteFile(audioPath, []byte("audio"), 0600); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 

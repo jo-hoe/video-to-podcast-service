@@ -1,3 +1,4 @@
+// Package core provides the application's central service for downloading and managing podcast items.
 package core
 
 import (
@@ -17,7 +18,8 @@ import (
 	"github.com/jo-hoe/video-to-podcast-service/internal/core/download/downloader"
 )
 
-type CoreService struct {
+// CoreService coordinates downloading, storage and link generation for podcast items.
+type CoreService struct { //nolint:revive // stutter: CoreService is an established public API name used across packages
 	databaseService      database.DatabaseService
 	audioSourceDirectory string
 	cookiesConfig        *config.Cookies
@@ -25,6 +27,7 @@ type CoreService struct {
 	ytDlpConfig          *config.YtDlp
 }
 
+// NewCoreService creates a CoreService with the given database and configuration.
 func NewCoreService(databaseService database.DatabaseService, audioSourceDirectory string, cookiesConfig *config.Cookies, mediaConfig *config.Media, ytDlpConfig *config.YtDlp) *CoreService {
 	return &CoreService{
 		databaseService:      databaseService,
@@ -35,18 +38,22 @@ func NewCoreService(databaseService database.DatabaseService, audioSourceDirecto
 	}
 }
 
+// GetDatabaseService returns the underlying database service.
 func (cs *CoreService) GetDatabaseService() database.DatabaseService {
 	return cs.databaseService
 }
 
+// GetAudioSourceDirectory returns the root directory where audio files are stored.
 func (cs *CoreService) GetAudioSourceDirectory() string {
 	return cs.audioSourceDirectory
 }
 
+// GetCookieConfig returns the cookies configuration.
 func (cs *CoreService) GetCookieConfig() *config.Cookies {
 	return cs.cookiesConfig
 }
 
+// DeletePodcastItem removes a podcast item and its audio file, cleaning up an empty feed directory.
 func (cs *CoreService) DeletePodcastItem(id string) error {
 	// Get the item first to retrieve file paths
 	item, err := cs.databaseService.GetPodcastItemByID(id)
@@ -90,6 +97,7 @@ func (cs *CoreService) DeletePodcastItem(id string) error {
 	return nil
 }
 
+// GetLinkToFeed builds the RSS feed URL for the feed that contains the given audio file.
 func (cs *CoreService) GetLinkToFeed(baseURL *url.URL, apiPath string, audioFilePath string) string {
 	pathWithoutRoot := cs.getPathWithoutRoot(audioFilePath)
 	parts := strings.Split(pathWithoutRoot, string(os.PathSeparator))
@@ -104,16 +112,17 @@ func (cs *CoreService) GetLinkToFeed(baseURL *url.URL, apiPath string, audioFile
 	return result.String()
 }
 
+// GetLinkToAudioFile builds the public URL for the given audio file.
 func (cs *CoreService) GetLinkToAudioFile(baseURL *url.URL, apiPath string, audioFilePath string) string {
 	pathWithoutRoot := cs.getPathWithoutRoot(audioFilePath)
 	parts := strings.Split(pathWithoutRoot, string(os.PathSeparator))
 	for i, part := range parts {
 		parts[i] = url.PathEscape(part)
 	}
-	audioUrlPath := strings.Join(parts, "/")
+	audioURLPath := strings.Join(parts, "/")
 
 	result := *baseURL
-	result.Path = fmt.Sprintf("/%s/%s", apiPath, audioUrlPath)
+	result.Path = fmt.Sprintf("/%s/%s", apiPath, audioURLPath)
 	return result.String()
 }
 
@@ -123,6 +132,7 @@ func (cs *CoreService) getPathWithoutRoot(audioFilePath string) string {
 	return pathWithoutRoot
 }
 
+// DownloadItemsHandler resolves the URL to individual videos and schedules their downloads in the background.
 func (cs *CoreService) DownloadItemsHandler(url string) (err error) {
 	downloaderInstance, err := download.GetVideoDownloader(url, cs.cookiesConfig, cs.mediaConfig, cs.ytDlpConfig)
 	if err != nil {
@@ -205,6 +215,7 @@ func (cs *CoreService) DownloadItemsHandler(url string) (err error) {
 	return nil
 }
 
+// GetFeedDirectory returns the feed subdirectory (relative to the audio root) for the given audio file.
 func (cs *CoreService) GetFeedDirectory(audioFilePath string) (string, error) {
 	if audioFilePath == "" {
 		return "", fmt.Errorf("audio file path is empty")

@@ -1,3 +1,4 @@
+// Package config loads and resolves the application configuration from YAML.
 package config
 
 import (
@@ -56,7 +57,7 @@ var globalConfig *Config
 // LoadConfig loads configuration from the specified YAML file
 func LoadConfig(configPath string) (*Config, error) {
 	// Read the config file
-	data, err := os.ReadFile(configPath)
+	data, err := os.ReadFile(configPath) //nolint:gosec // G304: path is internal/controlled
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file %s: %w", configPath, err)
 	}
@@ -95,7 +96,7 @@ func GetConfig() *Config {
 
 // makePathsAbsolute converts relative paths in the config to absolute paths
 // Paths starting with "./" are resolved relative to the current working directory (project root)
-func makePathsAbsolute(config *Config, basePath string) error {
+func makePathsAbsolute(config *Config, _ string) error {
 	// Get current working directory (project root) for resolving ./mount paths
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -227,7 +228,7 @@ func logLoadedConfig(config *Config) {
 // createDirectoriesFromPaths creates directories from a list of paths
 func createDirectoriesFromPaths(paths []string) error {
 	for _, dir := range paths {
-		if err := os.MkdirAll(dir, 0755); err != nil {
+		if err := os.MkdirAll(dir, 0750); err != nil {
 			return fmt.Errorf("failed to create directory %s: %w", dir, err)
 		}
 	}

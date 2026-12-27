@@ -1,3 +1,4 @@
+// Package database provides podcast item persistence and database factory helpers.
 package database
 
 import (
@@ -8,6 +9,8 @@ import (
 	"github.com/jo-hoe/video-to-podcast-service/internal/core/filemanagement"
 )
 
+// NewDatabase creates a DatabaseService for the configured driver and seeds it with
+// any preexisting audio files found under resourcePath.
 func NewDatabase(connectionString string, resourcePath string) (database DatabaseService, err error) {
 	cfg := config.GetConfig()
 	var dbInstance DatabaseService
