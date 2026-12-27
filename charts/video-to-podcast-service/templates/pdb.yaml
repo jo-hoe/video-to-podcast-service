@@ -1,0 +1,37 @@
+{{- if .Values.api.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "video-to-podcast-service.fullname" . }}-api
+  labels:
+    {{- include "video-to-podcast-service.api.labels" . | nindent 4 }}
+spec:
+  {{- with .Values.api.podDisruptionBudget.minAvailable }}
+  minAvailable: {{ . }}
+  {{- end }}
+  {{- with .Values.api.podDisruptionBudget.maxUnavailable }}
+  maxUnavailable: {{ . }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "video-to-podcast-service.api.selectorLabels" . | nindent 6 }}
+{{- end }}
+{{- if .Values.ui.podDisruptionBudget.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "video-to-podcast-service.fullname" . }}-ui
+  labels:
+    {{- include "video-to-podcast-service.ui.labels" . | nindent 4 }}
+spec:
+  {{- with .Values.ui.podDisruptionBudget.minAvailable }}
+  minAvailable: {{ . }}
+  {{- end }}
+  {{- with .Values.ui.podDisruptionBudget.maxUnavailable }}
+  maxUnavailable: {{ . }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "video-to-podcast-service.ui.selectorLabels" . | nindent 6 }}
+{{- end }}

@@ -1,0 +1,68 @@
+# Lints and renders the Helm chart, asserting the invariants that the UI/API
+# split depends on (so a chart regression can't silently ship).
+name: chart-lint
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  chart-lint:
+    runs-on: ubuntu-latest
+    env:
+      CHART: charts/video-to-podcast-service
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: helm lint
+        run: helm lint "$CHART"
+
+      - name: Render with ingress + TLS and assert invariants
+        run: |
+          set -euo pipefail
+          out=$(helm template rel "$CHART" \
+            --set ingress.enabled=true \
+            --set 'ingress.tls[0].secretName=tls' \
+            --set 'ingress.tls[0].hosts[0]=podcast.example.com' \
+            --set 'ingress.hosts[0].host=podcast.example.com')
+
+          echo "$out" > /tmp/rendered.yaml
+
+          # 1. publicBaseURL must be wired into the API config as the public https host.
+          #    Without this the UI renders feed links pointing at the internal cluster host.
+          echo "$out" | grep -q 'publicBaseURL: "https://podcast.example.com"' \
+            || { echo "FAIL: publicBaseURL not wired to the public https host"; exit 1; }
+
+          # 2. Exactly two Deployments and two Services (api + ui).
+          d=$(echo "$out" | grep -c '^kind: Deployment')
+          s=$(echo "$out" | grep -c '^kind: Service$')
+          [ "$d" -eq 2 ] || { echo "FAIL: expected 2 Deployments, got $d"; exit 1; }
+          [ "$s" -eq 2 ] || { echo "FAIL: expected 2 Services, got $s"; exit 1; }
+
+          # 3. Distinct component labels so the deployments don't cross-select.
+          echo "$out" | grep -q 'app.kubernetes.io/component: api' || { echo "FAIL: no api component label"; exit 1; }
+          echo "$out" | grep -q 'app.kubernetes.io/component: ui' || { echo "FAIL: no ui component label"; exit 1; }
+
+          # 4. Ingress routes /v1 and /health to the api service and / to the ui service.
+          echo "$out" | grep -Eq 'name: rel-video-to-podcast-service-api' || { echo "FAIL: api service not referenced by ingress"; exit 1; }
+          echo "$out" | grep -Eq 'name: rel-video-to-podcast-service-ui' || { echo "FAIL: ui service not referenced by ingress"; exit 1; }
+
+          echo "OK: chart invariants hold"
+
+      - name: PodDisruptionBudgets render only when enabled
+        run: |
+          set -euo pipefail
+          none=$(helm template rel "$CHART" | grep -c '^kind: PodDisruptionBudget' || true)
+          [ "$none" -eq 0 ] || { echo "FAIL: PDBs rendered while disabled"; exit 1; }
+          both=$(helm template rel "$CHART" --set api.podDisruptionBudget.enabled=true --set ui.podDisruptionBudget.enabled=true | grep -c '^kind: PodDisruptionBudget' || true)
+          [ "$both" -eq 2 ] || { echo "FAIL: expected 2 PDBs when enabled, got $both"; exit 1; }
+          echo "OK: PDB gating correct"
+
+      - name: Render default (ingress disabled) must not error
+        run: helm template rel "$CHART" >/dev/null

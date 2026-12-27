@@ -18,6 +18,11 @@
 publicBaseURL: ""
 
 # -- API component (cmd/server).
+# NOTE: the API must stay single-replica. It owns a ReadWriteOnce data PVC and an
+# embedded SQLite database; running multiple replicas would cause PVC-attach
+# conflicts and DB corruption. To scale the API horizontally you would need a
+# ReadWriteMany volume (or object storage) for media and an external shared
+# database instead of SQLite — out of scope for this chart today.
 api:
   image:
     repository: ghcr.io/jo-hoe/video-to-podcast-service
@@ -25,6 +30,12 @@ api:
     # Overrides the image tag whose default is the chart appVersion.
     tag: ""
   replicaCount: 1
+  # Node-drain protection. Disabled by default since the API runs a single
+  # replica (a PDB with one replica can block drains); enable only with care.
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
   service:
     enabled: true
     type: LoadBalancer
@@ -40,6 +51,12 @@ ui:
     # Overrides the image tag whose default is the chart appVersion.
     tag: ""
   replicaCount: 1
+  # Node-drain protection. The UI is stateless, so it is safe to run multiple
+  # replicas and enable this (set replicaCount > 1 and minAvailable accordingly).
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
   service:
     enabled: true
     type: ClusterIP
@@ -53,8 +70,8 @@ ui:
     requests:
       cpu: 50m
       memory: 64Mi
-  # The UI has no /health endpoint; / returns a redirect, so probe /index.html
-  # which returns 200.
+  # The UI is a stateless HTTP client; it serves /healthz for probes without
+  # calling the API, so an API outage cannot flap the UI's probes.
   livenessProbe:
     httpGet:
       path: /healthz
@@ -71,6 +88,16 @@ ui:
     periodSeconds: 5
     timeoutSeconds: 3
     failureThreshold: 3
+  # The UI container is a static binary on distroless (nonroot uid 65532) and
+  # writes nothing, so it runs read-only with all capabilities dropped.
+  securityContext:
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65532
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
 
 imagePullSecrets: []
 nameOverride: ""
