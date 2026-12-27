@@ -77,36 +77,59 @@ func (t *TwitchAudioDownloader) ListIndividualVideoURLs(url string) ([]string, e
 }
 
 // Download downloads the audio for a single Twitch URL into targetPath and returns the resulting file path.
+// It is a convenience wrapper around DownloadRaw followed by ProcessAndFinalize.
 func (t *TwitchAudioDownloader) Download(url string, targetPath string) (string, error) {
+	raw, err := t.DownloadRaw(url)
+	if err != nil {
+		return "", err
+	}
+	return t.ProcessAndFinalize(raw, targetPath)
+}
+
+// DownloadRaw performs only the network-bound download into a temporary directory.
+func (t *TwitchAudioDownloader) DownloadRaw(url string) (*downloader.RawDownload, error) {
 	tempPath, err := os.MkdirTemp(t.mediaConfig.TempPath, "twitch-download-")
 	if err != nil {
-		return "", fmt.Errorf("creating temp download directory: %w", err)
+		return nil, fmt.Errorf("creating temp download directory: %w", err)
 	}
-	defer func() {
-		if err := os.RemoveAll(tempPath); err != nil {
-			slog.Warn("error removing temp directory", "err", err)
-		}
-	}()
 
 	slog.Info("downloading", "url", url, "tempPath", tempPath)
 	filePaths, err := t.download(tempPath, url)
 	if err != nil {
-		return "", err
+		if rmErr := os.RemoveAll(tempPath); rmErr != nil {
+			slog.Warn("error removing temp directory", "err", rmErr)
+		}
+		return nil, err
 	}
 	if len(filePaths) == 0 {
-		return "", fmt.Errorf("no audio files downloaded for url %s", url)
+		if rmErr := os.RemoveAll(tempPath); rmErr != nil {
+			slog.Warn("error removing temp directory", "err", rmErr)
+		}
+		return nil, fmt.Errorf("no audio files downloaded for url %s", url)
 	}
 	filePath := filePaths[0]
 	slog.Info("done downloading file", "filePath", filePath)
 
-	slog.Info("setting metadata", "filePath", filePath)
-	if err = t.setMetadata(filePath, url); err != nil {
+	return &downloader.RawDownload{FilePath: filePath, TempDir: tempPath, SourceURL: url}, nil
+}
+
+// ProcessAndFinalize sets metadata on the downloaded file, moves it under targetPath,
+// and removes the temp directory (even if processing fails).
+func (t *TwitchAudioDownloader) ProcessAndFinalize(raw *downloader.RawDownload, targetPath string) (string, error) {
+	defer func() {
+		if err := os.RemoveAll(raw.TempDir); err != nil {
+			slog.Warn("error removing temp directory", "err", err)
+		}
+	}()
+
+	slog.Info("setting metadata", "filePath", raw.FilePath)
+	if err := t.setMetadata(raw.FilePath, raw.SourceURL); err != nil {
 		return "", err
 	}
-	slog.Info("set metadata", "filePath", filePath)
+	slog.Info("set metadata", "filePath", raw.FilePath)
 
 	slog.Info("moving file to target folder")
-	result, err := filemanagement.MoveToTarget(filePath, targetPath)
+	result, err := filemanagement.MoveToTarget(raw.FilePath, targetPath)
 	if err != nil {
 		return "", fmt.Errorf("moving file to target: %w", err)
 	}

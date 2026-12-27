@@ -151,12 +151,11 @@ func (cs *CoreService) DownloadItemsHandler(url string) (err error) {
 
 	slog.Info("starting downloads", "requestedUrl", url, "entryCount", len(urls))
 
-	// Throttle parallel downloads using a semaphore based on configured max parallel downloads (default 1)
+	// Bound concurrent availability checks by the configured max parallel downloads (default 1).
 	maxParallel := cs.mediaConfig.MaxParallelDownloads
 	if maxParallel <= 0 {
 		maxParallel = 1
 	}
-	downloadSem := make(chan struct{}, maxParallel)
 
 	// Run availability checks concurrently, bounded by maxParallel
 	availableUrls := make([]string, 0, len(urls))
@@ -201,18 +200,107 @@ func (cs *CoreService) DownloadItemsHandler(url string) (err error) {
 		}
 	}
 
-	// Schedule downloads in background to avoid blocking the API response
-	go func(availableUrls []string) {
-		for _, entryURL := range availableUrls {
-			downloadSem <- struct{}{}
-			go func(u string) {
-				defer func() { <-downloadSem }()
-				cs.handleDownload(u, downloaderInstance)
-			}(entryURL)
-		}
-	}(availableUrls)
+	// Schedule the staged pipeline in the background to avoid blocking the API response.
+	go cs.runDownloadPipeline(availableUrls, downloaderInstance)
 
 	return nil
+}
+
+// runDownloadPipeline processes the given URLs through a two-stage pipeline so that
+// the network-bound download of one video overlaps the CPU/disk-bound processing of
+// another. Stage 1 (download) is bounded by MaxParallelDownloads; stage 2 (process:
+// metadata + move + DB insert) is bounded by MaxParallelProcessing. Raw downloads
+// flow from stage 1 to stage 2 over a channel.
+func (cs *CoreService) runDownloadPipeline(urls []string, downloaderInstance downloader.AudioDownloader) {
+	maxDownloads := cs.mediaConfig.MaxParallelDownloads
+	if maxDownloads <= 0 {
+		maxDownloads = 1
+	}
+	maxProcessing := cs.mediaConfig.MaxParallelProcessing
+	if maxProcessing <= 0 {
+		maxProcessing = 1
+	}
+
+	// Buffer the hand-off channel so a finished download need not block on a busy
+	// processor before the next download can start.
+	rawCh := make(chan *downloader.RawDownload, len(urls))
+
+	// Stage 2: processing workers consume raw downloads concurrently.
+	var processWG sync.WaitGroup
+	for range maxProcessing {
+		processWG.Go(func() {
+			for raw := range rawCh {
+				cs.processRawDownload(raw, downloaderInstance)
+			}
+		})
+	}
+
+	// Stage 1: download workers produce raw downloads concurrently.
+	var downloadWG sync.WaitGroup
+	downloadSem := make(chan struct{}, maxDownloads)
+	for _, entryURL := range urls {
+		downloadWG.Go(func() {
+			downloadSem <- struct{}{}
+			defer func() { <-downloadSem }()
+			if raw := cs.downloadRawWithRetry(entryURL, downloaderInstance); raw != nil {
+				rawCh <- raw
+			}
+		})
+	}
+
+	// Close the hand-off channel once all downloads finish, then wait for processing.
+	downloadWG.Wait()
+	close(rawCh)
+	processWG.Wait()
+}
+
+// downloadRawWithRetry performs the network-bound download stage with bounded
+// retry-and-backoff. It returns nil if the download ultimately fails.
+func (cs *CoreService) downloadRawWithRetry(url string, dl downloader.AudioDownloader) *downloader.RawDownload {
+	const maxDownloadAttempts = 4
+	const downloadBackoff = 30 * time.Second
+
+	for attempt := 1; attempt <= maxDownloadAttempts; attempt++ {
+		raw, err := dl.DownloadRaw(url)
+		if err == nil {
+			return raw
+		}
+		slog.Error("failed to download", "url", url, "attempt", attempt, "err", err)
+		if attempt < maxDownloadAttempts {
+			slog.Info("retrying download", "url", url, "backoff", downloadBackoff, "nextAttempt", attempt+1)
+			time.Sleep(downloadBackoff)
+		}
+	}
+	slog.Warn("giving up on download after max attempts", "url", url, "attempts", maxDownloadAttempts)
+	return nil
+}
+
+// processRawDownload performs the processing stage for a single raw download:
+// set metadata, move to target, and create the podcast item (with bounded retry).
+func (cs *CoreService) processRawDownload(raw *downloader.RawDownload, dl downloader.AudioDownloader) {
+	filePath, err := dl.ProcessAndFinalize(raw, cs.audioSourceDirectory)
+	if err != nil {
+		slog.Error("failed to process downloaded file", "url", raw.SourceURL, "err", err)
+		return
+	}
+
+	const maxErrorCount = 4
+	for retries := 0; retries < maxErrorCount; retries++ {
+		podcastItem, err := database.NewPodcastItem(filePath)
+		if err != nil {
+			slog.Error("failed to create podcast item", "filePath", filePath, "err", err)
+			continue
+		}
+
+		if err := cs.databaseService.InsertReplacePodcastItem(podcastItem); err != nil {
+			slog.Error("failed to create podcast item", "filePath", filePath, "err", err)
+			continue
+		}
+
+		slog.Info("successfully created podcast item", "filePath", filePath)
+		return
+	}
+	slog.Warn("giving up on file after max attempts", "filePath", filePath, "attempts", maxErrorCount)
 }
 
 // GetFeedDirectory returns the feed subdirectory (relative to the audio root) for the given audio file.
@@ -227,52 +315,4 @@ func (cs *CoreService) GetFeedDirectory(audioFilePath string) (string, error) {
 	}
 	parentFolder := strings.Join(parts[:len(parts)-1], string(os.PathSeparator))
 	return parentFolder, nil
-}
-
-// handleDownload performs the download and podcast item creation with improved error handling and less nesting
-func (cs *CoreService) handleDownload(url string, downloader downloader.AudioDownloader) {
-	const maxDownloadAttempts = 4
-	const downloadBackoff = 30 * time.Second
-
-	var filePath string
-	var err error
-	for attempt := 1; attempt <= maxDownloadAttempts; attempt++ {
-		filePath, err = downloader.Download(url, cs.audioSourceDirectory)
-		if err == nil {
-			break
-		}
-		slog.Error("failed to download", "url", url, "attempt", attempt, "err", err)
-		if attempt < maxDownloadAttempts {
-			slog.Info("retrying download", "url", url, "backoff", downloadBackoff, "nextAttempt", attempt+1)
-			time.Sleep(downloadBackoff)
-		}
-	}
-	if err != nil {
-		slog.Warn("giving up on download after max attempts", "url", url, "attempts", maxDownloadAttempts)
-		return
-	}
-
-	const maxErrorCount = 4
-	retries := 0
-	for retries < maxErrorCount {
-		podcastItem, err := database.NewPodcastItem(filePath)
-		if err != nil {
-			slog.Error("failed to create podcast item", "filePath", filePath, "err", err)
-			retries++
-			continue
-		}
-
-		err = cs.databaseService.InsertReplacePodcastItem(podcastItem)
-		if err != nil {
-			slog.Error("failed to create podcast item", "filePath", filePath, "err", err)
-			retries++
-			continue
-		}
-
-		slog.Info("successfully created podcast item", "filePath", filePath)
-		break // success
-	}
-	if retries == maxErrorCount {
-		slog.Warn("giving up on file after max attempts", "filePath", filePath, "attempts", maxErrorCount)
-	}
 }

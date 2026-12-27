@@ -49,38 +49,62 @@ func NewYoutubeAudioDownloader(cookiesConfig *config.Cookies, mediaConfig *confi
 }
 
 // Download downloads the audio for a single YouTube video URL into targetPath and returns the resulting file path.
+// It is a convenience wrapper around DownloadRaw followed by ProcessAndFinalize.
 func (y *YoutubeAudioDownloader) Download(url string, targetPath string) (string, error) {
+	raw, err := y.DownloadRaw(url)
+	if err != nil {
+		return "", err
+	}
+	return y.ProcessAndFinalize(raw, targetPath)
+}
+
+// DownloadRaw performs only the network-bound download into a temporary directory.
+func (y *YoutubeAudioDownloader) DownloadRaw(url string) (*downloader.RawDownload, error) {
 	// Create a unique subdirectory within the configured temp path for download processing
 	tempPath, err := os.MkdirTemp(y.mediaConfig.TempPath, "youtube-download-")
 	if err != nil {
-		return "", fmt.Errorf("creating temp download directory: %w", err)
+		return nil, fmt.Errorf("creating temp download directory: %w", err)
 	}
-	defer func() {
-		if err := os.RemoveAll(tempPath); err != nil {
-			slog.Warn("error removing temp directory", "err", err)
-		}
-	}()
 
 	slog.Info("downloading", "url", url, "tempPath", tempPath)
 	tempResults, err := y.download(tempPath, url)
 	if err != nil {
-		return "", err
+		// Clean up the temp dir on failure since there is no RawDownload to carry it.
+		if rmErr := os.RemoveAll(tempPath); rmErr != nil {
+			slog.Warn("error removing temp directory", "err", rmErr)
+		}
+		return nil, err
 	}
 	if len(tempResults) == 0 {
-		return "", fmt.Errorf("no audio files downloaded for url %s", url)
+		if rmErr := os.RemoveAll(tempPath); rmErr != nil {
+			slog.Warn("error removing temp directory", "err", rmErr)
+		}
+		return nil, fmt.Errorf("no audio files downloaded for url %s", url)
 	}
 	// Expect single file for a single video URL, but pick the first if multiple are found
 	filePath := tempResults[0]
 	slog.Info("done downloading file", "filePath", filePath)
 
-	slog.Info("setting metadata", "filePath", filePath)
-	if err = y.setMetadata(filePath); err != nil {
+	return &downloader.RawDownload{FilePath: filePath, TempDir: tempPath, SourceURL: url}, nil
+}
+
+// ProcessAndFinalize sets metadata on the downloaded file, moves it under targetPath,
+// and removes the temp directory (even if processing fails).
+func (y *YoutubeAudioDownloader) ProcessAndFinalize(raw *downloader.RawDownload, targetPath string) (string, error) {
+	defer func() {
+		if err := os.RemoveAll(raw.TempDir); err != nil {
+			slog.Warn("error removing temp directory", "err", err)
+		}
+	}()
+
+	slog.Info("setting metadata", "filePath", raw.FilePath)
+	if err := y.setMetadata(raw.FilePath); err != nil {
 		return "", err
 	}
-	slog.Info("set metadata", "filePath", filePath)
+	slog.Info("set metadata", "filePath", raw.FilePath)
 
 	slog.Info("moving file to target folder")
-	result, err := filemanagement.MoveToTarget(filePath, targetPath)
+	result, err := filemanagement.MoveToTarget(raw.FilePath, targetPath)
 	if err != nil {
 		return "", fmt.Errorf("moving file to target: %w", err)
 	}
