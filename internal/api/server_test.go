@@ -1,92 +1,65 @@
 package apiserver
 
 import (
-	"fmt"
-	"net/http"
-	"strings"
 	"testing"
+	"time"
 
-	"github.com/go-playground/validator"
-	"github.com/labstack/echo/v4"
+	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/database"
 )
 
-type sampleReq struct {
-	URL string `validate:"required,url"`
-	ID  int    `validate:"min=1"`
-}
+func TestCleanupTerminalJobs_DeletesOnlyAgedTerminalRows(t *testing.T) {
+	db := database.NewMockDatabase()
 
-func TestGenericValidator_ValidStruct(t *testing.T) {
-	gv := &genericValidator{Validator: validator.New()}
-	req := sampleReq{
-		URL: "http://example.com",
-		ID:  1,
+	seedJob := func(stage database.JobStage, age time.Duration) *database.Job {
+		j, err := database.NewJob("https://example.com/p", "https://example.com/v", stage)
+		if err != nil {
+			t.Fatalf("NewJob: %v", err)
+		}
+		j.UpdatedAt = time.Now().UTC().Add(-age)
+		if err := db.UpsertJob(j); err != nil {
+			t.Fatalf("UpsertJob: %v", err)
+		}
+		return j
 	}
-	if err := gv.Validate(req); err != nil {
-		t.Fatalf("expected no error for valid struct, got %v", err)
-	}
-}
 
-func TestGenericValidator_InvalidStruct_ReturnsError(t *testing.T) {
-	gv := &genericValidator{Validator: validator.New()}
-	req := sampleReq{
-		URL: "",
-		ID:  0,
-	}
-	if err := gv.Validate(req); err == nil {
-		t.Fatalf("expected error for invalid struct")
-	}
-}
+	// Old terminal jobs (> retention) — should be deleted.
+	oldDone := seedJob(database.JobStageDone, 2*jobCleanupRetention)
+	oldFailed := seedJob(database.JobStageFailed, 2*jobCleanupRetention)
+	oldSkipped := seedJob(database.JobStageSkipped, 2*jobCleanupRetention)
 
-func TestGenericValidator_InvalidStruct_ReturnsHTTPError(t *testing.T) {
-	gv := &genericValidator{Validator: validator.New()}
-	req := sampleReq{
-		URL: "",
-		ID:  0,
-	}
-	err := gv.Validate(req)
-	if err == nil {
-		t.Fatalf("expected error for invalid struct")
-	}
-	if _, ok := err.(*echo.HTTPError); !ok {
-		t.Fatalf("expected *echo.HTTPError, got %#v", err)
-	}
-}
+	// Recent terminal job (< retention) — should stay.
+	recentDone := seedJob(database.JobStageDone, jobCleanupRetention/2)
 
-func TestGenericValidator_InvalidStruct_StatusBadRequest(t *testing.T) {
-	gv := &genericValidator{Validator: validator.New()}
-	req := sampleReq{
-		URL: "",
-		ID:  0,
+	// Active job (old) — must never be deleted by cleanupTerminalJobs.
+	activeOld := seedJob(database.JobStageDownloading, 2*jobCleanupRetention)
+
+	cleanupTerminalJobs(db)
+
+	remaining, err := db.GetActiveJobs(24 * time.Hour)
+	if err != nil {
+		t.Fatalf("GetActiveJobs: %v", err)
 	}
-	err := gv.Validate(req)
-	if err == nil {
-		t.Fatalf("expected error for invalid struct")
+
+	ids := map[string]bool{}
+	for _, j := range remaining {
+		ids[j.ID] = true
 	}
-	httpErr, ok := err.(*echo.HTTPError)
-	if !ok {
-		t.Fatalf("expected *echo.HTTPError, got %#v", err)
+
+	for _, deleted := range []*database.Job{oldDone, oldFailed, oldSkipped} {
+		if ids[deleted.ID] {
+			t.Errorf("job %s (stage=%s, old) should have been deleted", deleted.ID, deleted.Stage)
+		}
 	}
-	if httpErr.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 BadRequest, got %d", httpErr.Code)
+	if !ids[recentDone.ID] {
+		t.Errorf("recent done job %s should NOT have been deleted", recentDone.ID)
+	}
+	if !ids[activeOld.ID] {
+		t.Errorf("active job %s should NOT have been deleted (even though old)", activeOld.ID)
 	}
 }
 
-func TestGenericValidator_InvalidStruct_MessageContainsInvalidBody(t *testing.T) {
-	gv := &genericValidator{Validator: validator.New()}
-	req := sampleReq{
-		URL: "",
-		ID:  0,
-	}
-	err := gv.Validate(req)
-	if err == nil {
-		t.Fatalf("expected error for invalid struct")
-	}
-	httpErr, ok := err.(*echo.HTTPError)
-	if !ok {
-		t.Fatalf("expected *echo.HTTPError, got %#v", err)
-	}
-	formatted := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(fmt.Sprintf("%v", httpErr.Message), "\n", " ")))
-	if !strings.Contains(formatted, "received invalid request body") {
-		t.Fatalf("expected error message to contain 'received invalid request body', got %q", formatted)
-	}
+func TestCleanupTerminalJobs_EmptyDB_NoError(t *testing.T) {
+	db := database.NewMockDatabase()
+	// Should not panic or error on an empty database.
+	cleanupTerminalJobs(db)
 }

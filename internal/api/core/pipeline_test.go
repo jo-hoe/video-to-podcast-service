@@ -7,13 +7,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jo-hoe/video-to-podcast-service/internal/shared/config"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/database"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/download/downloader"
+	"github.com/jo-hoe/video-to-podcast-service/internal/shared/config"
 )
 
 // fakeDownloader is a test double for downloader.AudioDownloader that records how
 // its download and process stages are driven, without touching the network or disk.
+// All injectable func fields are optional — zero values produce safe no-op defaults.
 type fakeDownloader struct {
 	mu                sync.Mutex
 	downloadedURLs    []string
@@ -26,6 +27,18 @@ type fakeDownloader struct {
 	// test can observe how many downloads are concurrently in flight while
 	// processing runs (used to assert the stages overlap).
 	overlapProbe func()
+
+	// Injectable behaviour — nil means use the default (happy-path) implementation.
+
+	// listURLsFunc, if set, overrides ListIndividualVideoURLs. Use it to simulate
+	// playlists (return N URLs) or resolution errors.
+	listURLsFunc func(url string) ([]string, error)
+	// checkAvailabilityFunc, if set, overrides CheckVideoAvailability. Use it to
+	// simulate live-stream or unavailable-video errors.
+	checkAvailabilityFunc func(url string) error
+	// downloadRawFunc, if set, overrides DownloadRaw. Use it to simulate download
+	// failures (return a non-nil error on every call to exhaust retries instantly).
+	downloadRawFunc func(url string) (*downloader.RawDownload, error)
 }
 
 func (f *fakeDownloader) Download(url string, path string) (string, error) {
@@ -37,6 +50,10 @@ func (f *fakeDownloader) Download(url string, path string) (string, error) {
 }
 
 func (f *fakeDownloader) DownloadRaw(url string) (*downloader.RawDownload, error) {
+	if f.downloadRawFunc != nil {
+		return f.downloadRawFunc(url)
+	}
+
 	cur := f.downloadsInFlight.Add(1)
 	for {
 		prev := f.maxDownloadsSeen.Load()
@@ -67,9 +84,19 @@ func (f *fakeDownloader) ProcessAndFinalize(raw *downloader.RawDownload, _ strin
 	return raw.FilePath, nil
 }
 
-func (f *fakeDownloader) IsVideoSupported(string) bool              { return true }
-func (f *fakeDownloader) CheckVideoAvailability(string) error       { return nil }
+func (f *fakeDownloader) IsVideoSupported(string) bool { return true }
+
+func (f *fakeDownloader) CheckVideoAvailability(url string) error {
+	if f.checkAvailabilityFunc != nil {
+		return f.checkAvailabilityFunc(url)
+	}
+	return nil
+}
+
 func (f *fakeDownloader) ListIndividualVideoURLs(u string) ([]string, error) {
+	if f.listURLsFunc != nil {
+		return f.listURLsFunc(u)
+	}
 	return []string{u}, nil
 }
 
@@ -78,7 +105,9 @@ func newPipelineTestService(maxDownloads, maxProcessing int) *CoreService {
 		MaxParallelDownloads:  maxDownloads,
 		MaxParallelProcessing: maxProcessing,
 	}
-	return NewCoreService(database.NewMockDatabase(), "/media", nil, media, nil)
+	cs := NewCoreService(database.NewMockDatabase(), "/media", nil, media, nil)
+	cs.downloadBackoff = 0 // no delays in tests
+	return cs
 }
 
 func nilJobs(n int) []*database.Job {

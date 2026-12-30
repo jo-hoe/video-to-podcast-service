@@ -200,7 +200,8 @@ func (s *SQLiteDatabase) GetPodcastItemByID(id string) (*PodcastItem, error) {
 	return item, nil
 }
 
-// CloseConnection closes the database connection.
+// CloseConnection closes the database connection and clears the handle so a
+// subsequent ensureOpen call will reopen it.
 func (s *SQLiteDatabase) CloseConnection() error {
 	if s.db == nil {
 		return nil
@@ -208,6 +209,7 @@ func (s *SQLiteDatabase) CloseConnection() error {
 	if err := s.db.Close(); err != nil {
 		return fmt.Errorf("closing database connection: %w", err)
 	}
+	s.db = nil
 	return nil
 }
 

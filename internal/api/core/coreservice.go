@@ -25,17 +25,32 @@ type CoreService struct { //nolint:revive // stutter: CoreService is an establis
 	cookiesConfig        *config.Cookies
 	mediaConfig          *config.Media
 	ytDlpConfig          *config.YtDlp
+	// newDownloader resolves a submitted URL to its AudioDownloader. Defaults to the
+	// package-level GetVideoDownloader; tests override it to inject a fake.
+	newDownloader func(url string) (downloader.AudioDownloader, error)
+	// spawn runs a function in the background. Defaults to `go fn()`; tests override
+	// it to run synchronously so they can assert on the pipeline's final state.
+	spawn func(fn func())
+	// downloadBackoff is the pause between download retry attempts. Defaults to 30s;
+	// tests set it to 0 so retry tests complete instantly.
+	downloadBackoff time.Duration
 }
 
 // NewCoreService creates a CoreService with the given database and configuration.
 func NewCoreService(databaseService database.DatabaseService, audioSourceDirectory string, cookiesConfig *config.Cookies, mediaConfig *config.Media, ytDlpConfig *config.YtDlp) *CoreService {
-	return &CoreService{
+	cs := &CoreService{
 		databaseService:      databaseService,
 		audioSourceDirectory: audioSourceDirectory,
 		cookiesConfig:        cookiesConfig,
 		mediaConfig:          mediaConfig,
 		ytDlpConfig:          ytDlpConfig,
+		spawn:                func(fn func()) { go fn() },
+		downloadBackoff:      30 * time.Second,
 	}
+	cs.newDownloader = func(url string) (downloader.AudioDownloader, error) {
+		return download.GetVideoDownloader(url, cs.cookiesConfig, cs.mediaConfig, cs.ytDlpConfig)
+	}
+	return cs
 }
 
 // GetDatabaseService returns the underlying database service.
@@ -136,7 +151,7 @@ func (cs *CoreService) getPathWithoutRoot(audioFilePath string) string {
 // returns. All slow yt-dlp work (URL resolution, availability checks, downloading, processing)
 // runs in the background and updates the job's stage as it progresses.
 func (cs *CoreService) DownloadItemsHandler(submittedURL string) error {
-	downloaderInstance, err := download.GetVideoDownloader(submittedURL, cs.cookiesConfig, cs.mediaConfig, cs.ytDlpConfig)
+	downloaderInstance, err := cs.newDownloader(submittedURL)
 	if err != nil {
 		return fmt.Errorf("url %s not supported", submittedURL)
 	}
@@ -151,7 +166,7 @@ func (cs *CoreService) DownloadItemsHandler(submittedURL string) error {
 	}
 
 	// All slow work runs in the background; this function returns immediately.
-	go cs.runAsyncPipeline(submittedURL, job, downloaderInstance)
+	cs.spawn(func() { cs.runAsyncPipeline(submittedURL, job, downloaderInstance) })
 
 	return nil
 }
@@ -364,7 +379,6 @@ func (cs *CoreService) runDownloadPipeline(urls []string, jobs []*database.Job, 
 // retry-and-backoff. It returns nil if the download ultimately fails.
 func (cs *CoreService) downloadRawWithRetry(u string, job *database.Job, dl downloader.AudioDownloader) *downloader.RawDownload {
 	const maxDownloadAttempts = 4
-	const downloadBackoff = 30 * time.Second
 
 	for attempt := 1; attempt <= maxDownloadAttempts; attempt++ {
 		raw, err := dl.DownloadRaw(u)
@@ -373,8 +387,8 @@ func (cs *CoreService) downloadRawWithRetry(u string, job *database.Job, dl down
 		}
 		slog.Error("failed to download", "url", u, "attempt", attempt, "err", err)
 		if attempt < maxDownloadAttempts {
-			slog.Info("retrying download", "url", u, "backoff", downloadBackoff, "nextAttempt", attempt+1)
-			time.Sleep(downloadBackoff)
+			slog.Info("retrying download", "url", u, "backoff", cs.downloadBackoff, "nextAttempt", attempt+1)
+			time.Sleep(cs.downloadBackoff)
 		}
 	}
 	slog.Warn("giving up on download after max attempts", "url", u, "attempts", maxDownloadAttempts)

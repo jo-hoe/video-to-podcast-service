@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
 )
@@ -239,5 +240,96 @@ func TestDeleteTerminalJobsBefore(t *testing.T) {
 	}
 	if len(jobs) != 2 {
 		t.Errorf("expected 2 remaining jobs, got %d", len(jobs))
+	}
+}
+
+// TestCloseConnection_NilsHandle verifies that CloseConnection clears the internal
+// db handle so a subsequent call through ensureOpen (e.g. via InitializeDatabase)
+// opens a fresh connection instead of using the closed one.
+// Regression test for: CloseConnection used to close s.db without setting it to nil,
+// causing ensureOpen's "if s.db != nil" guard to skip reopening and silently fail.
+func TestCloseConnection_NilsHandle(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping sqlite connection test in short mode")
+	}
+
+	dbFile := t.TempDir() + "/test_close_nil.db"
+	t.Cleanup(func() { _ = os.Remove(dbFile) })
+
+	db := NewSQLiteDatabase(dbFile)
+	if _, err := db.CreateDatabase(); err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	// Close the connection.
+	if err := db.CloseConnection(); err != nil {
+		t.Fatalf("CloseConnection: %v", err)
+	}
+	// Re-open via InitializeDatabase — must not return "sql: database is closed".
+	if _, err := db.InitializeDatabase(); err != nil {
+		t.Fatalf("InitializeDatabase after CloseConnection: %v", err)
+	}
+	t.Cleanup(func() { _ = db.CloseConnection() })
+
+	// Verify the connection is usable.
+	items, err := db.GetAllPodcastItems()
+	if err != nil {
+		t.Errorf("GetAllPodcastItems after reopen: %v — connection was not reopened after CloseConnection", err)
+	}
+	if items == nil {
+		items = []*PodcastItem{} // nil slice is fine, just checking no error
+	}
+	_ = items
+}
+// opening a pre-existing database (one that only has the podcast_items table) must
+// automatically create the download_jobs table so job CRUD works without manual migration.
+//
+// This is an integration test: it creates a real SQLite file, manually drops the
+// download_jobs table to simulate a pre-upgrade database, then reopens it and asserts
+// the table is recreated by ensureOpen/migrate.
+func TestMigrateCreatesJobsTableOnExistingDB(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping migration integration test in short mode")
+	}
+
+	dbFile := t.TempDir() + "/test_migrate_existing.db"
+	t.Cleanup(func() { _ = os.Remove(dbFile) })
+
+	// Create the database — both tables are created by migrate.
+	db := NewSQLiteDatabase(dbFile)
+	if _, err := db.CreateDatabase(); err != nil {
+		t.Fatalf("CreateDatabase: %v", err)
+	}
+	// Manually drop the download_jobs table to simulate a pre-existing database
+	// that was created before the jobs feature was added.
+	if _, err := db.db.Exec("DROP TABLE IF EXISTS " + jobsTableName); err != nil {
+		t.Fatalf("DROP TABLE: %v", err)
+	}
+	// Close the connection (clears the handle) so the next open goes through
+	// ensureOpen/migrate fresh.
+	if err := db.CloseConnection(); err != nil {
+		t.Fatalf("CloseConnection: %v", err)
+	}
+
+	// Reopen via InitializeDatabase — this calls ensureOpen which runs migrate.
+	if _, err := db.InitializeDatabase(); err != nil {
+		t.Fatalf("InitializeDatabase: %v", err)
+	}
+	// Ensure the connection is closed cleanly at the end of the test.
+	t.Cleanup(func() { _ = db.CloseConnection() })
+
+	// If migrate ran correctly, job CRUD should now work without error.
+	j, err := NewJob("https://example.com/p", "https://example.com/v", JobStageQueued)
+	if err != nil {
+		t.Fatalf("NewJob: %v", err)
+	}
+	if err := db.UpsertJob(j); err != nil {
+		t.Fatalf("UpsertJob after re-open: %v — download_jobs table was not recreated by migrate", err)
+	}
+	jobs, err := db.GetActiveJobs(time.Hour)
+	if err != nil {
+		t.Fatalf("GetActiveJobs: %v", err)
+	}
+	if len(jobs) != 1 {
+		t.Errorf("expected 1 job after migration, got %d", len(jobs))
 	}
 }
