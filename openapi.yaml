@@ -9,6 +9,9 @@ paths:
   /v1/addItems:
     post:
       summary: Add podcast items by URL
+      description: >
+        Accepts one or more video URLs and queues them for async processing.
+        Returns 202 Accepted immediately; progress is tracked via GET /v1/jobs.
       requestBody:
         required: true
         content:
@@ -16,10 +19,27 @@ paths:
             schema:
               $ref: '#/components/schemas/DownloadItems'
       responses:
-        '200':
-          description: Items added successfully
+        '202':
+          description: URLs accepted and queued for processing
         '400':
-          description: Invalid request body or data
+          description: Invalid request body or one or more URLs could not be accepted
+  /v1/jobs:
+    get:
+      summary: List active and recently-finished download jobs
+      description: >
+        Returns all in-progress jobs and terminal jobs (done/failed/skipped) updated
+        within the retention window. Poll this endpoint to track download progress.
+      responses:
+        '200':
+          description: List of download jobs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Job'
+        '500':
+          description: Failed to retrieve jobs
   /v1/feeds:
     get:
       summary: List all podcast feed links
@@ -179,6 +199,25 @@ components:
             type: string
       required:
         - urls
+    Job:
+      type: object
+      properties:
+        id:
+          type: string
+        parent_url:
+          type: string
+        video_url:
+          type: string
+        title:
+          type: string
+        stage:
+          type: string
+          enum: [queued, checking, downloading, processing, done, failed, skipped]
+        error_message:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
     HealthResponse:
       type: object
       properties:

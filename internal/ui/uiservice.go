@@ -42,9 +42,31 @@ type Item struct {
 	UpdatedAt              time.Time `json:"updated_at"`
 }
 
+// Job mirrors the API's jobs response for display in the Processing section.
+type Job struct {
+	ID           string    `json:"id"`
+	ParentURL    string    `json:"parent_url"`
+	VideoURL     string    `json:"video_url"`
+	Title        string    `json:"title"`
+	Stage        string    `json:"stage"`
+	ErrorMessage string    `json:"error_message"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
 // PodcastItemList is the view model passed to the item list templates.
 type PodcastItemList struct {
 	PodcastItems []Item
+}
+
+// JobList is the view model passed to the jobs fragment template.
+type JobList struct {
+	Jobs []Job
+}
+
+// IndexData is the combined view model for the index page (items + jobs).
+type IndexData struct {
+	PodcastItems []Item
+	Jobs         []Job
 }
 
 // NewUIService creates a new UIService that talks to the API at apiBaseURL.
@@ -69,6 +91,7 @@ func (service *UIService) SetUIRoutes(e *echo.Echo) {
 	e.GET("/healthz", service.healthzHandler)
 	e.POST("/htmx/addItem", service.htmxAddItemHandler)
 	e.GET("/htmx/items", service.htmxItemsHandler)
+	e.GET("/htmx/jobs", service.htmxJobsHandler)
 	e.GET("/icon.svg", service.iconHandler)
 }
 
@@ -97,14 +120,30 @@ func (service *UIService) buildItemList(ctx echo.Context) (*PodcastItemList, err
 	return &PodcastItemList{PodcastItems: items}, nil
 }
 
+func (service *UIService) buildJobList(ctx echo.Context) (*JobList, error) {
+	var jobs []Job
+	if err := service.api.GetJSON(ctx.Request().Context(), "v1/jobs", &jobs); err != nil {
+		return nil, fmt.Errorf("fetching jobs from API: %w", err)
+	}
+	return &JobList{Jobs: jobs}, nil
+}
+
 func (service *UIService) indexHandler(ctx echo.Context) error {
-	data, err := service.buildItemList(ctx)
+	items, err := service.buildItemList(ctx)
 	if err != nil {
 		// Degrade gracefully: the page still renders (empty list) if the API is
 		// unavailable, rather than returning a 500. The polling /htmx/items
 		// fragment will populate the list once the API recovers.
 		slog.Warn("could not load items for index page, rendering empty list", "err", err)
-		data = &PodcastItemList{PodcastItems: nil}
+		items = &PodcastItemList{}
+	}
+	jobs, err := service.buildJobList(ctx)
+	if err != nil {
+		jobs = &JobList{}
+	}
+	data := &IndexData{
+		PodcastItems: items.PodcastItems,
+		Jobs:         jobs.Jobs,
 	}
 	return ctx.Render(http.StatusOK, "index", data) //nolint:wrapcheck // echo handler response
 }
@@ -116,6 +155,16 @@ func (service *UIService) htmxItemsHandler(ctx echo.Context) error {
 		return ctx.HTML(http.StatusInternalServerError, "<p>Error loading items.</p>") //nolint:wrapcheck // echo handler response
 	}
 	return ctx.Render(http.StatusOK, "items", data) //nolint:wrapcheck // echo handler response
+}
+
+// htmxJobsHandler renders the jobs progress fragment for polling-based auto-refresh.
+func (service *UIService) htmxJobsHandler(ctx echo.Context) error {
+	data, err := service.buildJobList(ctx)
+	if err != nil {
+		// Return empty job list rather than an error so the section stays quiet.
+		data = &JobList{Jobs: nil}
+	}
+	return ctx.Render(http.StatusOK, "jobs", data) //nolint:wrapcheck // echo handler response
 }
 
 // htmxAddItemHandler forwards a single URL submission to the API's addItems endpoint.
@@ -135,7 +184,7 @@ func (service *UIService) htmxAddItemHandler(ctx echo.Context) error {
 	if err := service.api.Post(ctx.Request().Context(), "v1/addItems", bytes.NewReader(payload)); err != nil {
 		return ctx.HTML(http.StatusUnprocessableEntity, "<span style='color:red'>Could not process URL: "+err.Error()+"</span>") //nolint:wrapcheck // echo handler response
 	}
-	return ctx.HTML(http.StatusOK, "<span style='color:green'>Submitted successfully!</span>") //nolint:wrapcheck // echo handler response
+	return ctx.HTML(http.StatusOK, "<span style='color:green'>Queued for processing!</span>") //nolint:wrapcheck // echo handler response
 }
 
 // iconHandler serves the embedded favicon.

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/database"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/download/downloader"
 	"github.com/labstack/echo/v4"
 )
@@ -172,7 +173,7 @@ func TestAddItemsHandler_MissingURLs_Returns400(t *testing.T) {
 	}
 }
 
-func TestAddItemsHandler_DownloadSuccess_Returns200(t *testing.T) {
+func TestAddItemsHandler_DownloadSuccess_Returns202(t *testing.T) {
 	e := echo.New()
 	e.Validator = newRequestValidator()
 	mock := newMockService()
@@ -183,12 +184,16 @@ func TestAddItemsHandler_DownloadSuccess_Returns200(t *testing.T) {
 	if err := svc.addItemsHandler(ctx); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if rec.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d", rec.Code)
+	if rec.Code != http.StatusAccepted {
+		t.Errorf("expected 202, got %d", rec.Code)
 	}
 }
 
-func TestAddItemsHandler_VideoIsLive_Returns409(t *testing.T) {
+// TestAddItemsHandler_VideoIsLive_Returns400 verifies that a live-video error from
+// DownloadItemsHandler (which is now fully async and only returns synchronous
+// rejections) is surfaced as a 400 failed_urls response. The 409 path no longer
+// exists because live detection happens asynchronously and results in a skipped job.
+func TestAddItemsHandler_VideoIsLive_Returns400(t *testing.T) {
 	e := echo.New()
 	e.Validator = newRequestValidator()
 	mock := newMockService()
@@ -206,31 +211,8 @@ func TestAddItemsHandler_VideoIsLive_Returns409(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *echo.HTTPError, got %T", err)
 	}
-	if he.Code != http.StatusConflict {
-		t.Errorf("expected 409, got %d", he.Code)
-	}
-}
-
-func TestAddItemsHandler_VideoIsLiveWrapped_Returns409(t *testing.T) {
-	e := echo.New()
-	e.Validator = newRequestValidator()
-	mock := newMockService()
-	mock.DownloadItemsHandlerFunc = func(_ string) error {
-		return errors.Join(downloader.ErrVideoLive, errors.New("extra context"))
-	}
-	svc := newTestAPIService(mock)
-	ctx, _ := addItemsRequest(e, `{"urls":["https://www.youtube.com/watch?v=live456"]}`)
-
-	err := svc.addItemsHandler(ctx)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	he, ok := err.(*echo.HTTPError)
-	if !ok {
-		t.Fatalf("expected *echo.HTTPError, got %T", err)
-	}
-	if he.Code != http.StatusConflict {
-		t.Errorf("expected 409 for wrapped ErrVideoLive, got %d", he.Code)
+	if he.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for failed URL, got %d", he.Code)
 	}
 }
 
@@ -254,5 +236,58 @@ func TestAddItemsHandler_GenericError_Returns400(t *testing.T) {
 	}
 	if he.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", he.Code)
+	}
+}
+
+// --- jobsHandler ---
+
+func TestJobsHandler_EmptyList_Returns200(t *testing.T) {
+	e := echo.New()
+	svc := newTestAPIService(newMockService())
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/jobs", nil)
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+
+	if err := svc.jobsHandler(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected 200, got %d", rec.Code)
+	}
+	if body := rec.Body.String(); body != "[]" && body != "[]\n" {
+		t.Errorf("expected empty JSON array, got %q", body)
+	}
+}
+
+func TestJobsHandler_ReturnsJobs(t *testing.T) {
+	e := echo.New()
+	mock := newMockService()
+	db := mock.DatabaseService.(*database.MockDatabase) //nolint:errcheck // test assertion
+	job, err := database.NewJob("https://youtube.com/watch?v=abc", "https://youtube.com/watch?v=abc", database.JobStageDownloading)
+	if err != nil {
+		t.Fatalf("failed to create job: %v", err)
+	}
+	job.Title = "My Video"
+	if err := db.UpsertJob(job); err != nil {
+		t.Fatalf("failed to upsert job: %v", err)
+	}
+
+	svc := newTestAPIService(mock)
+	req := httptest.NewRequest(http.MethodGet, "/v1/jobs", nil)
+	rec := httptest.NewRecorder()
+	ctx := e.NewContext(req, rec)
+
+	if err := svc.jobsHandler(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "My Video") {
+		t.Errorf("expected job title in response, got: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "downloading") {
+		t.Errorf("expected job stage in response, got: %s", rec.Body.String())
 	}
 }

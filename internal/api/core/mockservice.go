@@ -1,10 +1,12 @@
 package core
 
 import (
+	"fmt"
 	"net/url"
+	"time"
 
-	"github.com/jo-hoe/video-to-podcast-service/internal/shared/config"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/database"
+	"github.com/jo-hoe/video-to-podcast-service/internal/shared/config"
 )
 
 // MockService is a test double for Service. Override fields to inject specific behaviour;
@@ -16,6 +18,7 @@ type MockService struct {
 	DownloadItemsHandlerFunc func(url string) error
 	DeletePodcastItemFunc    func(id string) error
 	GetFeedDirectoryFunc     func(audioFilePath string) (string, error)
+	GetActiveJobsFunc        func(retention time.Duration) ([]*database.Job, error)
 }
 
 // NewMockService returns a MockService backed by a MockDatabase.
@@ -72,4 +75,16 @@ func (m *MockService) DownloadItemsHandler(url string) error {
 		return m.DownloadItemsHandlerFunc(url)
 	}
 	return nil
+}
+
+// GetActiveJobs returns active jobs, or delegates to GetActiveJobsFunc if set.
+func (m *MockService) GetActiveJobs(retention time.Duration) ([]*database.Job, error) {
+	if m.GetActiveJobsFunc != nil {
+		return m.GetActiveJobsFunc(retention)
+	}
+	jobs, err := m.DatabaseService.GetActiveJobs(retention)
+	if err != nil {
+		return nil, fmt.Errorf("getting active jobs: %w", err)
+	}
+	return jobs, nil
 }

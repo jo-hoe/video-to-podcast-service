@@ -81,6 +81,12 @@ func newPipelineTestService(maxDownloads, maxProcessing int) *CoreService {
 	return NewCoreService(database.NewMockDatabase(), "/media", nil, media, nil)
 }
 
+func nilJobs(n int) []*database.Job {
+	jobs := make([]*database.Job, n)
+	// all nil — pipeline treats nil jobs as "no tracking"
+	return jobs
+}
+
 func TestRunDownloadPipeline_ProcessesEveryURL(t *testing.T) {
 	cs := newPipelineTestService(2, 1)
 	fake := &fakeDownloader{}
@@ -90,7 +96,7 @@ func TestRunDownloadPipeline_ProcessesEveryURL(t *testing.T) {
 		urls[i] = fmt.Sprintf("https://example.com/v%d", i)
 	}
 
-	cs.runDownloadPipeline(urls, fake)
+	cs.runDownloadPipeline(urls, nilJobs(len(urls)), fake)
 
 	if len(fake.downloadedURLs) != len(urls) {
 		t.Errorf("expected %d downloads, got %d", len(urls), len(fake.downloadedURLs))
@@ -109,7 +115,7 @@ func TestRunDownloadPipeline_RespectsMaxParallelDownloads(t *testing.T) {
 		urls[i] = fmt.Sprintf("https://example.com/v%d", i)
 	}
 
-	cs.runDownloadPipeline(urls, fake)
+	cs.runDownloadPipeline(urls, nilJobs(len(urls)), fake)
 
 	if got := fake.maxDownloadsSeen.Load(); got > 2 {
 		t.Errorf("max concurrent downloads = %d, want <= 2", got)
@@ -121,7 +127,7 @@ func TestRunDownloadPipeline_DefaultsToSerialWhenUnset(t *testing.T) {
 	cs := newPipelineTestService(0, 0)
 	fake := &fakeDownloader{}
 
-	cs.runDownloadPipeline([]string{"https://example.com/only"}, fake)
+	cs.runDownloadPipeline([]string{"https://example.com/only"}, nilJobs(1), fake)
 
 	if len(fake.processedTempDirs) != 1 {
 		t.Errorf("expected 1 processed item, got %d", len(fake.processedTempDirs))

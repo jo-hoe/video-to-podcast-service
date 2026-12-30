@@ -11,7 +11,7 @@ import (
 )
 
 // stubAPI starts an httptest server that emulates the API endpoints the UI calls.
-// addItemStatus controls the status returned by POST v1/addItems (0 => 200).
+// addItemStatus controls the status returned by POST v1/addItems (0 => 202).
 func stubAPI(t *testing.T, items string, addItemStatus int) string {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -22,9 +22,13 @@ func stubAPI(t *testing.T, items string, addItemStatus int) string {
 		}
 		_, _ = w.Write([]byte(items))
 	})
+	mux.HandleFunc("/v1/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	})
 	mux.HandleFunc("/v1/addItems", func(w http.ResponseWriter, _ *http.Request) {
 		if addItemStatus == 0 {
-			addItemStatus = http.StatusOK
+			addItemStatus = http.StatusAccepted
 		}
 		w.WriteHeader(addItemStatus)
 	})
@@ -67,7 +71,7 @@ func TestHtmxAddItemHandler_APIError_Returns422(t *testing.T) {
 
 func TestHtmxAddItemHandler_Success_Returns200(t *testing.T) {
 	e := echo.New()
-	svc := NewUIService(stubAPI(t, "[]", http.StatusOK))
+	svc := NewUIService(stubAPI(t, "[]", http.StatusAccepted))
 
 	req := httptest.NewRequest(http.MethodPost, "/htmx/addItem", strings.NewReader("url=https://www.youtube.com/watch?v=abc"))
 	req.Header.Set(echo.HeaderContentType, "application/x-www-form-urlencoded")
@@ -76,6 +80,7 @@ func TestHtmxAddItemHandler_Success_Returns200(t *testing.T) {
 
 	_ = svc.htmxAddItemHandler(ctx)
 	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "Queued")
 }
 
 func TestHtmxItemsHandler_EmptyList_Returns200(t *testing.T) {
@@ -145,4 +150,45 @@ func TestIndexHandler_DegradesWhenAPIDown(t *testing.T) {
 	e.ServeHTTP(rec, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestHtmxJobsHandler_EmptyList_Returns200(t *testing.T) {
+	e := echo.New()
+	svc := newTestUIService(t)
+	svc.SetUIRoutes(e)
+
+	req := httptest.NewRequest(http.MethodGet, "/htmx/jobs", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestHtmxJobsHandler_RendersJobStage(t *testing.T) {
+	e := echo.New()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/items", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	})
+	mux.HandleFunc("/v1/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"j1","parent_url":"https://youtube.com/watch?v=abc","video_url":"https://youtube.com/watch?v=abc","title":"My Video","stage":"downloading","updated_at":"2026-01-01T00:00:00Z"}]`))
+	})
+	mux.HandleFunc("/v1/addItems", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	svc := NewUIService(srv.URL)
+	svc.SetUIRoutes(e)
+
+	req := httptest.NewRequest(http.MethodGet, "/htmx/jobs", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "downloading")
+	assert.Contains(t, rec.Body.String(), "My Video")
 }

@@ -49,6 +49,22 @@
             margin-top: 0.25em;
             display: none;
         }
+
+        .job-stage {
+            display: inline-block;
+            padding: 0.15em 0.5em;
+            border-radius: 0.25em;
+            font-size: 0.8em;
+            font-weight: bold;
+            text-transform: uppercase;
+        }
+        .stage-queued     { background: #e0e0e0; color: #555; }
+        .stage-checking   { background: #fff3cd; color: #856404; }
+        .stage-downloading{ background: #cce5ff; color: #004085; }
+        .stage-processing { background: #d4edda; color: #155724; }
+        .stage-done       { background: #c3e6cb; color: #155724; }
+        .stage-failed     { background: #f8d7da; color: #721c24; }
+        .stage-skipped    { background: #ffeeba; color: #856404; }
     </style>
 </head>
 
@@ -66,6 +82,13 @@
             <span id="loading-indicator" class="spinner" aria-busy="true" style="margin-left:10px;"></span>
         </form>
         <section id="result"></section>
+
+        <section id="jobs-section"
+            hx-get="/htmx/jobs"
+            hx-trigger="every 3s"
+            hx-swap="innerHTML">
+            {{ template "jobs" . }}
+        </section>
 
         <section id="items-section"
             hx-get="/htmx/items"
@@ -114,8 +137,9 @@
 
     // Suppress polling errors from being logged as hard failures in the console
     document.body.addEventListener('htmx:responseError', function (evt) {
-        if (evt.detail.pathInfo && evt.detail.pathInfo.requestPath === '/htmx/items') {
-            console.warn('items poll failed:', evt.detail.xhr.status);
+        const path = evt.detail.pathInfo && evt.detail.pathInfo.requestPath;
+        if (path === '/htmx/items' || path === '/htmx/jobs') {
+            console.warn('poll failed:', path, evt.detail.xhr.status);
             evt.preventDefault();
         }
     });
@@ -123,6 +147,33 @@
 </body>
 
 </html>
+{{ end }}
+
+{{ block "jobs" . }}
+{{if .Jobs}}
+<h2>Processing</h2>
+<div>
+    {{range .Jobs}}
+    <article>
+        <div style="display:flex; align-items:center; gap:0.75em; flex-wrap:wrap;">
+            <span class="job-stage stage-{{.Stage}}">{{.Stage}}</span>
+            <span>
+                {{if .Title}}
+                    <strong>{{.Title}}</strong>
+                {{else if .VideoURL}}
+                    <a href="{{.VideoURL}}" target="_blank">{{.VideoURL}}</a>
+                {{else}}
+                    <a href="{{.ParentURL}}" target="_blank">{{.ParentURL}}</a>
+                {{end}}
+            </span>
+            {{if .ErrorMessage}}
+            <small style="color:var(--pico-color-red-500)">{{.ErrorMessage}}</small>
+            {{end}}
+        </div>
+    </article>
+    {{end}}
+</div>
+{{end}}
 {{ end }}
 
 {{ block "items" . }}
