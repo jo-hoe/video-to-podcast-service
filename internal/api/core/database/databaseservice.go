@@ -1,6 +1,9 @@
 package database
 
-import "database/sql"
+import (
+	"database/sql"
+	"time"
+)
 
 // DatabaseService abstracts podcast item persistence operations.
 //
@@ -14,4 +17,15 @@ type DatabaseService interface {
 	GetAllPodcastItems() ([]*PodcastItem, error)
 	DeletePodcastItem(id string) error
 	GetPodcastItemByID(id string) (*PodcastItem, error)
+
+	// UpsertJob inserts or replaces a download job row.
+	UpsertJob(job *Job) error
+	// GetActiveJobs returns all non-terminal jobs plus terminal jobs updated within the retention window.
+	GetActiveJobs(retention time.Duration) ([]*Job, error)
+	// FailInterruptedJobs marks any in-progress jobs as failed (e.g. interrupted by a restart).
+	// Returns the number of rows updated.
+	FailInterruptedJobs() (int, error)
+	// DeleteTerminalJobsBefore removes terminal (done/failed/skipped) jobs older than cutoff.
+	// Returns the number of rows deleted.
+	DeleteTerminalJobsBefore(cutoff time.Time) (int, error)
 }

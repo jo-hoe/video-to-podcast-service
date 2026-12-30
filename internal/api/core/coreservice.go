@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jo-hoe/video-to-podcast-service/internal/shared/config"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/database"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/download"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/download/downloader"
+	"github.com/jo-hoe/video-to-podcast-service/internal/shared/config"
 )
 
 // CoreService coordinates downloading, storage and link generation for podcast items.
@@ -25,17 +25,32 @@ type CoreService struct { //nolint:revive // stutter: CoreService is an establis
 	cookiesConfig        *config.Cookies
 	mediaConfig          *config.Media
 	ytDlpConfig          *config.YtDlp
+	// newDownloader resolves a submitted URL to its AudioDownloader. Defaults to the
+	// package-level GetVideoDownloader; tests override it to inject a fake.
+	newDownloader func(url string) (downloader.AudioDownloader, error)
+	// spawn runs a function in the background. Defaults to `go fn()`; tests override
+	// it to run synchronously so they can assert on the pipeline's final state.
+	spawn func(fn func())
+	// downloadBackoff is the pause between download retry attempts. Defaults to 30s;
+	// tests set it to 0 so retry tests complete instantly.
+	downloadBackoff time.Duration
 }
 
 // NewCoreService creates a CoreService with the given database and configuration.
 func NewCoreService(databaseService database.DatabaseService, audioSourceDirectory string, cookiesConfig *config.Cookies, mediaConfig *config.Media, ytDlpConfig *config.YtDlp) *CoreService {
-	return &CoreService{
+	cs := &CoreService{
 		databaseService:      databaseService,
 		audioSourceDirectory: audioSourceDirectory,
 		cookiesConfig:        cookiesConfig,
 		mediaConfig:          mediaConfig,
 		ytDlpConfig:          ytDlpConfig,
+		spawn:                func(fn func()) { go fn() },
+		downloadBackoff:      30 * time.Second,
 	}
+	cs.newDownloader = func(url string) (downloader.AudioDownloader, error) {
+		return download.GetVideoDownloader(url, cs.cookiesConfig, cs.mediaConfig, cs.ytDlpConfig)
+	}
+	return cs
 }
 
 // GetDatabaseService returns the underlying database service.
@@ -132,78 +147,175 @@ func (cs *CoreService) getPathWithoutRoot(audioFilePath string) string {
 	return pathWithoutRoot
 }
 
-// DownloadItemsHandler resolves the URL to individual videos and schedules their downloads in the background.
-func (cs *CoreService) DownloadItemsHandler(url string) (err error) {
-	downloaderInstance, err := download.GetVideoDownloader(url, cs.cookiesConfig, cs.mediaConfig, cs.ytDlpConfig)
+// DownloadItemsHandler validates the URL is supported, creates a queued job, and immediately
+// returns. All slow yt-dlp work (URL resolution, availability checks, downloading, processing)
+// runs in the background and updates the job's stage as it progresses.
+func (cs *CoreService) DownloadItemsHandler(submittedURL string) error {
+	downloaderInstance, err := cs.newDownloader(submittedURL)
 	if err != nil {
-		return fmt.Errorf("url %s not supported", url)
+		return fmt.Errorf("url %s not supported", submittedURL)
 	}
 
-	// Get individual urls (playlist expands to multiple URLs; single video returns itself)
-	urls, err := downloaderInstance.ListIndividualVideoURLs(url)
+	// Create a placeholder job immediately so the UI can show "queued" right away.
+	job, err := database.NewJob(submittedURL, submittedURL, database.JobStageQueued)
 	if err != nil {
-		slog.Error("failed to list video urls", "url", url, "err", err)
-		return fmt.Errorf("failed to list urls for %s", url)
+		slog.Error("failed to create job", "url", submittedURL, "err", err)
+		// Non-fatal: proceed without tracking rather than rejecting the submission.
+	} else if err := cs.databaseService.UpsertJob(job); err != nil {
+		slog.Error("failed to persist job", "url", submittedURL, "err", err)
+	}
+
+	// All slow work runs in the background; this function returns immediately.
+	cs.spawn(func() { cs.runAsyncPipeline(submittedURL, job, downloaderInstance) })
+
+	return nil
+}
+
+// runAsyncPipeline is the background worker started by DownloadItemsHandler. It runs URL
+// resolution, availability checks, and the download/processing pipeline, updating the job
+// stage at each transition.
+func (cs *CoreService) runAsyncPipeline(submittedURL string, placeholderJob *database.Job, dl downloader.AudioDownloader) {
+	// --- Stage: checking (resolve URLs + availability) ---
+	if placeholderJob != nil {
+		cs.upsertJobStage(placeholderJob, database.JobStageChecking, "")
+	}
+
+	urls, err := dl.ListIndividualVideoURLs(submittedURL)
+	if err != nil {
+		slog.Error("failed to list video urls", "url", submittedURL, "err", err)
+		if placeholderJob != nil {
+			cs.upsertJobStage(placeholderJob, database.JobStageFailed, fmt.Sprintf("failed to list urls: %v", err))
+		}
+		return
 	}
 	if len(urls) == 0 {
-		return fmt.Errorf("no downloadable urls for %s", url)
+		slog.Error("no downloadable urls", "url", submittedURL)
+		if placeholderJob != nil {
+			cs.upsertJobStage(placeholderJob, database.JobStageFailed, "no downloadable urls found")
+		}
+		return
 	}
 
-	slog.Info("starting downloads", "requestedUrl", url, "entryCount", len(urls))
+	slog.Info("starting downloads", "requestedUrl", submittedURL, "entryCount", len(urls))
 
-	// Bound concurrent availability checks by the configured max parallel downloads (default 1).
+	// For playlists we expand into one job per video; replace the placeholder with per-video jobs.
+	jobs := cs.expandJobs(submittedURL, placeholderJob, urls)
+
+	// Bound concurrent availability checks.
 	maxParallel := cs.mediaConfig.MaxParallelDownloads
 	if maxParallel <= 0 {
 		maxParallel = 1
 	}
 
-	// Run availability checks concurrently, bounded by maxParallel
-	availableUrls := make([]string, 0, len(urls))
+	type checkedURL struct {
+		url string
+		job *database.Job
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	availSem := make(chan struct{}, maxParallel)
+	var available []checkedURL
 
-	var liveErr error
-	for _, entryURL := range urls {
+	for i, entryURL := range urls {
+		j := jobs[i]
 		wg.Add(1)
-		go func(u string) {
+		go func(u string, j *database.Job) {
 			defer wg.Done()
 			availSem <- struct{}{}
 			defer func() { <-availSem }()
-			if err := downloaderInstance.CheckVideoAvailability(u); err != nil {
+
+			if err := dl.CheckVideoAvailability(u); err != nil {
+				msg := fmt.Sprintf("not available: %v", err)
 				if errors.Is(err, downloader.ErrVideoLive) {
-					mu.Lock()
-					liveErr = fmt.Errorf("%w: %s", downloader.ErrVideoLive, u)
-					mu.Unlock()
+					msg = "video is currently live"
 				}
-				slog.Error("video is not available, skipping download for", "url", u, "err", err)
+				slog.Error("video is not available, skipping", "url", u, "err", err)
+				if j != nil {
+					cs.upsertJobStage(j, database.JobStageSkipped, msg)
+				}
 				return
 			}
 			mu.Lock()
-			availableUrls = append(availableUrls, u)
+			available = append(available, checkedURL{url: u, job: j})
 			mu.Unlock()
-		}(entryURL)
+		}(entryURL, j)
 	}
 	wg.Wait()
 
-	// Enforce partial download policy
-	if len(availableUrls) == 0 {
-		if liveErr != nil {
-			return liveErr
-		}
-		return fmt.Errorf("no available videos for %s", url)
+	if len(available) == 0 {
+		slog.Warn("no available videos after availability checks", "requestedUrl", submittedURL)
+		return
 	}
-	if len(availableUrls) != len(urls) {
-		slog.Warn("some videos are not available and will be skipped", "requestedUrl", url, "availableCount", len(availableUrls), "requestedCount", len(urls))
+	if len(available) != len(urls) {
+		slog.Warn("some videos are not available and will be skipped",
+			"requestedUrl", submittedURL,
+			"availableCount", len(available),
+			"requestedCount", len(urls))
 		if !cs.mediaConfig.AllowPartialDownloads {
-			return fmt.Errorf("partial downloads not allowed: %d of %d available for %s", len(availableUrls), len(urls), url)
+			for _, c := range available {
+				if c.job != nil {
+					cs.upsertJobStage(c.job, database.JobStageFailed, "partial downloads not allowed")
+				}
+			}
+			return
 		}
 	}
 
-	// Schedule the staged pipeline in the background to avoid blocking the API response.
-	go cs.runDownloadPipeline(availableUrls, downloaderInstance)
+	// Extract just the URLs and jobs for the pipeline.
+	availURLs := make([]string, len(available))
+	availJobs := make([]*database.Job, len(available))
+	for i, c := range available {
+		availURLs[i] = c.url
+		availJobs[i] = c.job
+	}
 
-	return nil
+	cs.runDownloadPipeline(availURLs, availJobs, dl)
+}
+
+// expandJobs handles the placeholder-to-per-video job expansion for playlists.
+// For a single video the placeholder is reused; for playlists a new job is created per video
+// and the placeholder is deleted (by overwriting its stage to skipped, which the janitor cleans).
+func (cs *CoreService) expandJobs(submittedURL string, placeholder *database.Job, urls []string) []*database.Job {
+	jobs := make([]*database.Job, len(urls))
+
+	if len(urls) == 1 {
+		// Single video: reuse the placeholder job for this URL.
+		if placeholder != nil {
+			placeholder.VideoURL = urls[0]
+		}
+		jobs[0] = placeholder
+		return jobs
+	}
+
+	// Playlist: create one job per resolved URL and retire the placeholder.
+	if placeholder != nil {
+		cs.upsertJobStage(placeholder, database.JobStageDone, "")
+	}
+	for i, u := range urls {
+		j, err := database.NewJob(submittedURL, u, database.JobStageChecking)
+		if err != nil {
+			slog.Error("failed to create per-video job", "url", u, "err", err)
+			continue
+		}
+		if err := cs.databaseService.UpsertJob(j); err != nil {
+			slog.Error("failed to persist per-video job", "url", u, "err", err)
+		}
+		jobs[i] = j
+	}
+	return jobs
+}
+
+// upsertJobStage updates a job's stage and error message, then persists it.
+func (cs *CoreService) upsertJobStage(job *database.Job, stage database.JobStage, errMsg string) {
+	if job == nil {
+		return
+	}
+	job.Stage = stage
+	job.ErrorMessage = errMsg
+	job.UpdatedAt = time.Now().UTC()
+	if err := cs.databaseService.UpsertJob(job); err != nil {
+		slog.Error("failed to update job stage", "jobID", job.ID, "stage", stage, "err", err)
+	}
 }
 
 // runDownloadPipeline processes the given URLs through a two-stage pipeline so that
@@ -211,7 +323,7 @@ func (cs *CoreService) DownloadItemsHandler(url string) (err error) {
 // another. Stage 1 (download) is bounded by MaxParallelDownloads; stage 2 (process:
 // metadata + move + DB insert) is bounded by MaxParallelProcessing. Raw downloads
 // flow from stage 1 to stage 2 over a channel.
-func (cs *CoreService) runDownloadPipeline(urls []string, downloaderInstance downloader.AudioDownloader) {
+func (cs *CoreService) runDownloadPipeline(urls []string, jobs []*database.Job, downloaderInstance downloader.AudioDownloader) {
 	maxDownloads := cs.mediaConfig.MaxParallelDownloads
 	if maxDownloads <= 0 {
 		maxDownloads = 1
@@ -221,16 +333,21 @@ func (cs *CoreService) runDownloadPipeline(urls []string, downloaderInstance dow
 		maxProcessing = 1
 	}
 
+	type rawWithJob struct {
+		raw *downloader.RawDownload
+		job *database.Job
+	}
+
 	// Buffer the hand-off channel so a finished download need not block on a busy
 	// processor before the next download can start.
-	rawCh := make(chan *downloader.RawDownload, len(urls))
+	rawCh := make(chan rawWithJob, len(urls))
 
 	// Stage 2: processing workers consume raw downloads concurrently.
 	var processWG sync.WaitGroup
 	for range maxProcessing {
 		processWG.Go(func() {
-			for raw := range rawCh {
-				cs.processRawDownload(raw, downloaderInstance)
+			for rj := range rawCh {
+				cs.processRawDownload(rj.raw, rj.job, downloaderInstance)
 			}
 		})
 	}
@@ -238,14 +355,18 @@ func (cs *CoreService) runDownloadPipeline(urls []string, downloaderInstance dow
 	// Stage 1: download workers produce raw downloads concurrently.
 	var downloadWG sync.WaitGroup
 	downloadSem := make(chan struct{}, maxDownloads)
-	for _, entryURL := range urls {
-		downloadWG.Go(func() {
+	for i, entryURL := range urls {
+		j := jobs[i]
+		downloadWG.Add(1)
+		go func(u string, j *database.Job) {
+			defer downloadWG.Done()
 			downloadSem <- struct{}{}
 			defer func() { <-downloadSem }()
-			if raw := cs.downloadRawWithRetry(entryURL, downloaderInstance); raw != nil {
-				rawCh <- raw
+			cs.upsertJobStage(j, database.JobStageDownloading, "")
+			if raw := cs.downloadRawWithRetry(u, j, downloaderInstance); raw != nil {
+				rawCh <- rawWithJob{raw: raw, job: j}
 			}
-		})
+		}(entryURL, j)
 	}
 
 	// Close the hand-off channel once all downloads finish, then wait for processing.
@@ -256,36 +377,39 @@ func (cs *CoreService) runDownloadPipeline(urls []string, downloaderInstance dow
 
 // downloadRawWithRetry performs the network-bound download stage with bounded
 // retry-and-backoff. It returns nil if the download ultimately fails.
-func (cs *CoreService) downloadRawWithRetry(url string, dl downloader.AudioDownloader) *downloader.RawDownload {
+func (cs *CoreService) downloadRawWithRetry(u string, job *database.Job, dl downloader.AudioDownloader) *downloader.RawDownload {
 	const maxDownloadAttempts = 4
-	const downloadBackoff = 30 * time.Second
 
 	for attempt := 1; attempt <= maxDownloadAttempts; attempt++ {
-		raw, err := dl.DownloadRaw(url)
+		raw, err := dl.DownloadRaw(u)
 		if err == nil {
 			return raw
 		}
-		slog.Error("failed to download", "url", url, "attempt", attempt, "err", err)
+		slog.Error("failed to download", "url", u, "attempt", attempt, "err", err)
 		if attempt < maxDownloadAttempts {
-			slog.Info("retrying download", "url", url, "backoff", downloadBackoff, "nextAttempt", attempt+1)
-			time.Sleep(downloadBackoff)
+			slog.Info("retrying download", "url", u, "backoff", cs.downloadBackoff, "nextAttempt", attempt+1)
+			time.Sleep(cs.downloadBackoff)
 		}
 	}
-	slog.Warn("giving up on download after max attempts", "url", url, "attempts", maxDownloadAttempts)
+	slog.Warn("giving up on download after max attempts", "url", u, "attempts", maxDownloadAttempts)
+	cs.upsertJobStage(job, database.JobStageFailed, "download failed after max attempts")
 	return nil
 }
 
 // processRawDownload performs the processing stage for a single raw download:
 // set metadata, move to target, and create the podcast item (with bounded retry).
-func (cs *CoreService) processRawDownload(raw *downloader.RawDownload, dl downloader.AudioDownloader) {
+func (cs *CoreService) processRawDownload(raw *downloader.RawDownload, job *database.Job, dl downloader.AudioDownloader) {
+	cs.upsertJobStage(job, database.JobStageProcessing, "")
+
 	filePath, err := dl.ProcessAndFinalize(raw, cs.audioSourceDirectory)
 	if err != nil {
 		slog.Error("failed to process downloaded file", "url", raw.SourceURL, "err", err)
+		cs.upsertJobStage(job, database.JobStageFailed, fmt.Sprintf("processing failed: %v", err))
 		return
 	}
 
 	const maxErrorCount = 4
-	for retries := 0; retries < maxErrorCount; retries++ {
+	for range maxErrorCount {
 		podcastItem, err := database.NewPodcastItem(filePath)
 		if err != nil {
 			slog.Error("failed to create podcast item", "filePath", filePath, "err", err)
@@ -293,14 +417,29 @@ func (cs *CoreService) processRawDownload(raw *downloader.RawDownload, dl downlo
 		}
 
 		if err := cs.databaseService.InsertReplacePodcastItem(podcastItem); err != nil {
-			slog.Error("failed to create podcast item", "filePath", filePath, "err", err)
+			slog.Error("failed to insert podcast item", "filePath", filePath, "err", err)
 			continue
 		}
 
+		// Update the job title now that we know it, then mark done.
+		if job != nil {
+			job.Title = podcastItem.Title
+		}
+		cs.upsertJobStage(job, database.JobStageDone, "")
 		slog.Info("successfully created podcast item", "filePath", filePath)
 		return
 	}
 	slog.Warn("giving up on file after max attempts", "filePath", filePath, "attempts", maxErrorCount)
+	cs.upsertJobStage(job, database.JobStageFailed, "db insert failed after max attempts")
+}
+
+// GetActiveJobs returns current and recently-finished jobs for display in the UI.
+func (cs *CoreService) GetActiveJobs(retention time.Duration) ([]*database.Job, error) {
+	jobs, err := cs.databaseService.GetActiveJobs(retention)
+	if err != nil {
+		return nil, fmt.Errorf("getting active jobs: %w", err)
+	}
+	return jobs, nil
 }
 
 // GetFeedDirectory returns the feed subdirectory (relative to the audio root) for the given audio file.

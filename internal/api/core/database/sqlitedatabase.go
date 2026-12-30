@@ -1,3 +1,4 @@
+// Package database provides podcast item persistence and database factory helpers.
 package database
 
 import (
@@ -5,6 +6,8 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	// imported for side effect: registers the sqlite3 driver
 	_ "github.com/mattn/go-sqlite3"
@@ -14,6 +17,7 @@ const (
 	defaultDatabaseName     = "podcast_items"
 	defaultDatabaseExt      = ".db"
 	defaultDatabaseFileName = defaultDatabaseName + defaultDatabaseExt
+	jobsTableName           = "download_jobs"
 )
 
 // SQLiteDatabase implements the Database interface using SQLite and prepared statements.
@@ -37,7 +41,8 @@ func (s *SQLiteDatabase) InitializeDatabase() (*sql.DB, error) {
 	return s.db, nil
 }
 
-// CreateDatabase ensures the connection is open and creates the podcast items table if absent.
+// CreateDatabase ensures the connection is open and all tables exist. Safe to call on
+// both new and existing databases — all DDL is CREATE TABLE IF NOT EXISTS.
 func (s *SQLiteDatabase) CreateDatabase() (*sql.DB, error) {
 	// Handle empty connection string by setting a default file-based database
 	if s.connectionString == "" {
@@ -46,25 +51,11 @@ func (s *SQLiteDatabase) CreateDatabase() (*sql.DB, error) {
 	if err := s.ensureOpen(); err != nil {
 		return nil, err
 	}
-	createTableStmt := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
-		id TEXT PRIMARY KEY,
-		title TEXT,
-		description TEXT,
-		author TEXT,
-		thumbnail TEXT,
-		duration_in_milliseconds INTEGER,
-		video_url TEXT,
-		audio_file_path TEXT,
-		created_at DATETIME,
-		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-	)`, defaultDatabaseName)
-	if _, err := s.db.ExecContext(context.Background(), createTableStmt); err != nil {
-		return nil, fmt.Errorf("creating podcast items table: %w", err)
-	}
 	return s.db, nil
 }
 
-// ensureOpen opens (and pings) the database connection if it is not already open.
+// ensureOpen opens (and pings) the database connection if it is not already open,
+// then runs idempotent migrations so all tables exist on both new and existing DBs.
 func (s *SQLiteDatabase) ensureOpen() error {
 	if s.db != nil {
 		return nil
@@ -78,6 +69,41 @@ func (s *SQLiteDatabase) ensureOpen() error {
 		return fmt.Errorf("pinging database: %w", err)
 	}
 	s.db = db
+	return s.migrate()
+}
+
+// migrate runs CREATE TABLE IF NOT EXISTS for every table so it is safe to call on
+// both brand-new and pre-existing databases.
+func (s *SQLiteDatabase) migrate() error {
+	stmts := []string{
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
+			id TEXT PRIMARY KEY,
+			title TEXT,
+			description TEXT,
+			author TEXT,
+			thumbnail TEXT,
+			duration_in_milliseconds INTEGER,
+			video_url TEXT,
+			audio_file_path TEXT,
+			created_at DATETIME,
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`, defaultDatabaseName),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
+			id TEXT PRIMARY KEY,
+			parent_url TEXT,
+			video_url TEXT,
+			title TEXT,
+			stage TEXT,
+			error_message TEXT,
+			created_at DATETIME,
+			updated_at DATETIME
+		)`, jobsTableName),
+	}
+	for _, stmt := range stmts {
+		if _, err := s.db.ExecContext(context.Background(), stmt); err != nil {
+			return fmt.Errorf("migration: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -174,7 +200,8 @@ func (s *SQLiteDatabase) GetPodcastItemByID(id string) (*PodcastItem, error) {
 	return item, nil
 }
 
-// CloseConnection closes the database connection.
+// CloseConnection closes the database connection and clears the handle so a
+// subsequent ensureOpen call will reopen it.
 func (s *SQLiteDatabase) CloseConnection() error {
 	if s.db == nil {
 		return nil
@@ -182,6 +209,7 @@ func (s *SQLiteDatabase) CloseConnection() error {
 	if err := s.db.Close(); err != nil {
 		return fmt.Errorf("closing database connection: %w", err)
 	}
+	s.db = nil
 	return nil
 }
 
@@ -199,4 +227,109 @@ func (s *SQLiteDatabase) DropDatabase() error {
 		return fmt.Errorf("removing database file: %w", err)
 	}
 	return nil
+}
+
+// UpsertJob inserts or replaces a download job row.
+func (s *SQLiteDatabase) UpsertJob(job *Job) error {
+	stmt, err := s.db.PrepareContext(context.Background(), fmt.Sprintf(
+		`INSERT OR REPLACE INTO %s (id, parent_url, video_url, title, stage, error_message, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, jobsTableName))
+	if err != nil {
+		return fmt.Errorf("preparing upsert job statement: %w", err)
+	}
+	defer func() { _ = stmt.Close() }()
+	_, err = stmt.ExecContext(context.Background(),
+		job.ID, job.ParentURL, job.VideoURL, job.Title,
+		string(job.Stage), job.ErrorMessage,
+		job.CreatedAt.UTC(), job.UpdatedAt.UTC(),
+	)
+	if err != nil {
+		return fmt.Errorf("executing upsert job statement: %w", err)
+	}
+	return nil
+}
+
+// GetActiveJobs returns all non-terminal jobs plus terminal jobs updated within retention.
+func (s *SQLiteDatabase) GetActiveJobs(retention time.Duration) ([]*Job, error) {
+	cutoff := time.Now().UTC().Add(-retention)
+	terminal := stagePlaceholders(terminalJobStages)
+	// jobsTableName and terminal are both derived from package-level constants,
+	// not from user input, so SQL injection is not possible here.
+	//nolint:gosec // G201: table name and stage values are package constants
+	query := fmt.Sprintf(
+		`SELECT id, parent_url, video_url, title, stage, error_message, created_at, updated_at
+		 FROM %s
+		 WHERE stage NOT IN (%s) OR updated_at >= ?
+		 ORDER BY updated_at DESC`, jobsTableName, terminal)
+	rows, err := s.db.QueryContext(context.Background(), query, cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("querying active jobs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanJobs(rows)
+}
+
+// FailInterruptedJobs marks any in-progress jobs as failed (interrupted by restart).
+func (s *SQLiteDatabase) FailInterruptedJobs() (int, error) {
+	active := stagePlaceholders(activeJobStages)
+	result, err := s.db.ExecContext(context.Background(), fmt.Sprintf(
+		`UPDATE %s SET stage = ?, error_message = ?, updated_at = ?
+		 WHERE stage IN (%s)`, jobsTableName, active),
+		string(JobStageFailed), "interrupted by restart", time.Now().UTC(),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("failing interrupted jobs: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("rows affected: %w", err)
+	}
+	return int(n), nil
+}
+
+// DeleteTerminalJobsBefore removes terminal jobs with updated_at before cutoff.
+func (s *SQLiteDatabase) DeleteTerminalJobsBefore(cutoff time.Time) (int, error) {
+	terminal := stagePlaceholders(terminalJobStages)
+	result, err := s.db.ExecContext(context.Background(), fmt.Sprintf(
+		`DELETE FROM %s WHERE stage IN (%s) AND updated_at < ?`, jobsTableName, terminal),
+		cutoff.UTC(),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("deleting terminal jobs: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("rows affected: %w", err)
+	}
+	return int(n), nil
+}
+
+// stagePlaceholders returns a comma-separated list of quoted stage values for use in SQL IN clauses.
+func stagePlaceholders(stages []JobStage) string {
+	quoted := make([]string, len(stages))
+	for i, s := range stages {
+		quoted[i] = "'" + string(s) + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
+
+// scanJobs reads all Job rows from the given *sql.Rows.
+func scanJobs(rows *sql.Rows) ([]*Job, error) {
+	var jobs []*Job
+	for rows.Next() {
+		j := &Job{}
+		var stage string
+		if err := rows.Scan(&j.ID, &j.ParentURL, &j.VideoURL, &j.Title,
+			&stage, &j.ErrorMessage, &j.CreatedAt, &j.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scanning job: %w", err)
+		}
+		j.Stage = JobStage(stage)
+		j.CreatedAt = j.CreatedAt.UTC()
+		j.UpdatedAt = j.UpdatedAt.UTC()
+		jobs = append(jobs, j)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating jobs: %w", err)
+	}
+	return jobs, nil
 }

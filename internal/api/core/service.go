@@ -2,9 +2,10 @@ package core
 
 import (
 	"net/url"
+	"time"
 
-	"github.com/jo-hoe/video-to-podcast-service/internal/shared/config"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/database"
+	"github.com/jo-hoe/video-to-podcast-service/internal/shared/config"
 )
 
 // Service is the interface that the API layer depends on.
@@ -17,4 +18,6 @@ type Service interface {
 	GetLinkToAudioFile(baseURL *url.URL, apiPath string, audioFilePath string) string
 	DeletePodcastItem(id string) error
 	DownloadItemsHandler(url string) error
+	// GetActiveJobs returns current and recently-finished jobs for display in the UI.
+	GetActiveJobs(retention time.Duration) ([]*database.Job, error)
 }

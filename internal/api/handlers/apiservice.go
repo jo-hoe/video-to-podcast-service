@@ -2,7 +2,6 @@
 package handlers
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/jo-hoe/gofeedx"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core"
-	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/download/downloader"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/feed"
 	"github.com/jo-hoe/video-to-podcast-service/internal/shared/requestutil"
 	"github.com/labstack/echo/v4"
@@ -32,8 +30,14 @@ const (
 	// ItemsPath is the API path for listing podcast items as JSON (consumed by the UI).
 	ItemsPath = apiVersion + "items"
 
+	// JobsPath is the API path for listing active/recent download jobs.
+	JobsPath = apiVersion + "jobs"
+
 	// maxItemsReturned caps the number of items returned by the items endpoint.
 	maxItemsReturned = 128
+
+	// jobRetention is how long terminal jobs remain visible in the jobs endpoint.
+	jobRetention = 10 * time.Minute
 )
 
 // APIService exposes the HTTP API routes and handlers.
@@ -66,6 +70,7 @@ func (service *APIService) SetAPIRoutes(e *echo.Echo) {
 	e.POST(addItemPaths, service.addItemsHandler)
 	e.GET(FeedsPath, service.feedsHandler)
 	e.GET(ItemsPath, service.itemsHandler)
+	e.GET(JobsPath, service.jobsHandler)
 	e.GET(fmt.Sprintf("%s%s", FeedsPath, "/:feedTitle/rss.xml"), service.feedHandler)
 	e.GET(fmt.Sprintf("%s%s", FeedsPath, "/:feedTitle/:audioFileName"), service.audioFileHandler)
 	e.DELETE(fmt.Sprintf("%s%s", FeedsPath, "/:feedTitle/:podcastItemID"), service.deleteFeedItem)
@@ -213,9 +218,6 @@ func (service *APIService) addItemsHandler(ctx echo.Context) (err error) {
 	for _, u := range downloadItems.URLS {
 		if err = service.coreService.DownloadItemsHandler(u); err != nil {
 			slog.Error("failed to handle download", "url", u, "err", err)
-			if errors.Is(err, downloader.ErrVideoLive) {
-				return echo.NewHTTPError(http.StatusConflict, "video is currently live") //nolint:wrapcheck // echo handler response
-			}
 			failedURLs = append(failedURLs, u)
 		}
 	}
@@ -227,7 +229,42 @@ func (service *APIService) addItemsHandler(ctx echo.Context) (err error) {
 		})
 	}
 
-	return ctx.NoContent(http.StatusOK) //nolint:wrapcheck // echo handler response
+	// 202 Accepted: the URLs have been queued; progress is tracked via GET /v1/jobs.
+	return ctx.NoContent(http.StatusAccepted) //nolint:wrapcheck // echo handler response
+}
+
+// JobView is the JSON representation of a download job returned by the jobs endpoint.
+type JobView struct {
+	ID           string    `json:"id"`
+	ParentURL    string    `json:"parent_url"`
+	VideoURL     string    `json:"video_url"`
+	Title        string    `json:"title"`
+	Stage        string    `json:"stage"`
+	ErrorMessage string    `json:"error_message,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// jobsHandler returns active and recently-finished download jobs as JSON.
+func (service *APIService) jobsHandler(ctx echo.Context) error {
+	jobs, err := service.coreService.GetActiveJobs(jobRetention)
+	if err != nil {
+		slog.Error("failed to get active jobs", "err", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get jobs") //nolint:wrapcheck // echo handler response
+	}
+
+	result := make([]JobView, 0, len(jobs))
+	for _, j := range jobs {
+		result = append(result, JobView{
+			ID:           j.ID,
+			ParentURL:    j.ParentURL,
+			VideoURL:     j.VideoURL,
+			Title:        j.Title,
+			Stage:        string(j.Stage),
+			ErrorMessage: j.ErrorMessage,
+			UpdatedAt:    j.UpdatedAt,
+		})
+	}
+	return ctx.JSON(http.StatusOK, result) //nolint:wrapcheck // echo handler response
 }
 
 func (service *APIService) feedHandler(ctx echo.Context) (err error) {
