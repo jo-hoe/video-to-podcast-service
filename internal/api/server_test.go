@@ -7,7 +7,7 @@ import (
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/database"
 )
 
-func TestCleanupTerminalJobs_DeletesOnlyAgedTerminalRows(t *testing.T) {
+func TestCleanupJobs_DeletesAgedDoneWithShortRetention(t *testing.T) {
 	db := database.NewMockDatabase()
 
 	seedJob := func(stage database.JobStage, age time.Duration) *database.Job {
@@ -22,44 +22,47 @@ func TestCleanupTerminalJobs_DeletesOnlyAgedTerminalRows(t *testing.T) {
 		return j
 	}
 
-	// Old terminal jobs (> retention) — should be deleted.
-	oldDone := seedJob(database.JobStageDone, 2*jobCleanupRetention)
-	oldFailed := seedJob(database.JobStageFailed, 2*jobCleanupRetention)
-	oldSkipped := seedJob(database.JobStageSkipped, 2*jobCleanupRetention)
+	// 'done' jobs: old one should be cleaned by the short doneJobRetention window;
+	// recent one stays.
+	oldDone := seedJob(database.JobStageDone, 2*doneJobRetention)
+	recentDone := seedJob(database.JobStageDone, doneJobRetention/2)
 
-	// Recent terminal job (< retention) — should stay.
-	recentDone := seedJob(database.JobStageDone, jobCleanupRetention/2)
+	// 'failed' jobs: old one (> failedTTL = 24h) should be cleaned;
+	// recent one (< failedTTL) stays.
+	failedTTL := 24 * time.Hour
+	oldFailed := seedJob(database.JobStageFailed, failedTTL+time.Hour)
+	recentFailed := seedJob(database.JobStageFailed, time.Hour)
 
-	// Active job (old) — must never be deleted by cleanupTerminalJobs.
-	activeOld := seedJob(database.JobStageDownloading, 2*jobCleanupRetention)
+	// Active job — must never be touched by cleanup regardless of age.
+	activeOld := seedJob(database.JobStageDownloading, 2*failedTTL)
 
-	cleanupTerminalJobs(db)
+	cleanupJobs(db, failedTTL)
 
-	remaining, err := db.GetActiveJobs(24 * time.Hour)
-	if err != nil {
-		t.Fatalf("GetActiveJobs: %v", err)
-	}
-
+	// Check all jobs by their DB store directly (GetActiveJobs excludes done).
 	ids := map[string]bool{}
-	for _, j := range remaining {
-		ids[j.ID] = true
+	for id := range db.Jobs {
+		ids[id] = true
 	}
 
-	for _, deleted := range []*database.Job{oldDone, oldFailed, oldSkipped} {
-		if ids[deleted.ID] {
-			t.Errorf("job %s (stage=%s, old) should have been deleted", deleted.ID, deleted.Stage)
-		}
+	if ids[oldDone.ID] {
+		t.Errorf("old done job should have been deleted (age > doneJobRetention)")
 	}
 	if !ids[recentDone.ID] {
-		t.Errorf("recent done job %s should NOT have been deleted", recentDone.ID)
+		t.Errorf("recent done job should NOT have been deleted")
+	}
+	if ids[oldFailed.ID] {
+		t.Errorf("old failed job should have been deleted (age > failedTTL)")
+	}
+	if !ids[recentFailed.ID] {
+		t.Errorf("recent failed job should NOT have been deleted")
 	}
 	if !ids[activeOld.ID] {
-		t.Errorf("active job %s should NOT have been deleted (even though old)", activeOld.ID)
+		t.Errorf("active job should NOT have been deleted (even though old)")
 	}
 }
 
-func TestCleanupTerminalJobs_EmptyDB_NoError(t *testing.T) {
+func TestCleanupJobs_EmptyDB_NoError(t *testing.T) {
 	db := database.NewMockDatabase()
 	// Should not panic or error on an empty database.
-	cleanupTerminalJobs(db)
+	cleanupJobs(db, 24*time.Hour)
 }

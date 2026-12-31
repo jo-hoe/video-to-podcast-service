@@ -8,15 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
-	"github.com/jo-hoe/video-to-podcast-service/internal/shared/config"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/database"
+	"github.com/jo-hoe/video-to-podcast-service/internal/shared/config"
 	"github.com/labstack/echo/v4"
 )
 
 func newTestAPIService(svc core.Service) *APIService {
-	return NewAPIService(svc, "8080")
+	return NewAPIService(svc, "8080", 24*time.Hour)
 }
 
 func newMockService(opts ...func(*core.MockService)) *core.MockService {

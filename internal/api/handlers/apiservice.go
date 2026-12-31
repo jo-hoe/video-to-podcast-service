@@ -35,15 +35,14 @@ const (
 
 	// maxItemsReturned caps the number of items returned by the items endpoint.
 	maxItemsReturned = 128
-
-	// jobRetention is how long terminal jobs remain visible in the jobs endpoint.
-	jobRetention = 10 * time.Minute
 )
 
 // APIService exposes the HTTP API routes and handlers.
 type APIService struct { //nolint:revive // stutter: APIService is the established public name used across packages
 	coreService core.Service
 	defaultPort string
+	// failedJobTTL is the retention window for failed/skipped jobs in the UI.
+	failedJobTTL time.Duration
 }
 
 // DownloadItem represents a single URL to download.
@@ -56,11 +55,12 @@ type DownloadItems struct {
 	URLS []string `json:"urls" validate:"required"`
 }
 
-// NewAPIService creates a new APIService.
-func NewAPIService(coreservice core.Service, defaultPort string) *APIService {
+// NewAPIService creates a new APIService with the given failed-job retention TTL.
+func NewAPIService(coreservice core.Service, defaultPort string, failedJobTTL time.Duration) *APIService {
 	return &APIService{
-		coreService: coreservice,
-		defaultPort: defaultPort,
+		coreService:  coreservice,
+		defaultPort:  defaultPort,
+		failedJobTTL: failedJobTTL,
 	}
 }
 
@@ -244,9 +244,10 @@ type JobView struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
-// jobsHandler returns active and recently-finished download jobs as JSON.
+// jobsHandler returns active and recently-failed/skipped download jobs as JSON.
+// Done jobs are excluded — the podcast item in the list is the visible record of success.
 func (service *APIService) jobsHandler(ctx echo.Context) error {
-	jobs, err := service.coreService.GetActiveJobs(jobRetention)
+	jobs, err := service.coreService.GetActiveJobs(service.failedJobTTL)
 	if err != nil {
 		slog.Error("failed to get active jobs", "err", err)
 		return echo.NewHTTPError(http.StatusInternalServerError, "failed to get jobs") //nolint:wrapcheck // echo handler response

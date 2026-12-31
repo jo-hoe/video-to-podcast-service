@@ -37,7 +37,7 @@ func setupFeedService(t *testing.T) (*APIService, string) {
 		UpdatedAt:     time.Now(),
 	}
 	cs := core.NewCoreService(db, root, nil, nil, nil)
-	return NewAPIService(cs, "8080"), audioPath
+	return NewAPIService(cs, "8080", 24*time.Hour), audioPath
 }
 
 func TestFeedsHandler_ReturnsFeedList(t *testing.T) {

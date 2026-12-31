@@ -81,17 +81,22 @@ func TestMockDatabase_UpsertAndGetActiveJobs(t *testing.T) {
 func TestMockDatabase_GetActiveJobs_ExcludesAgedTerminal(t *testing.T) {
 	db := NewMockDatabase()
 
-	// Old done job — outside retention window.
+	// Old done job — done is always excluded from GetActiveJobs.
 	old, _ := NewJob("https://old.example.com", "https://old.example.com", JobStageDone)
 	old.UpdatedAt = time.Now().UTC().Add(-2 * time.Hour)
 	_ = db.UpsertJob(old)
 
-	// Recent done job — inside retention window.
+	// Recent done job — also excluded (done is NEVER shown regardless of age).
 	recent, _ := NewJob("https://recent.example.com", "https://recent.example.com", JobStageDone)
 	recent.UpdatedAt = time.Now().UTC()
 	_ = db.UpsertJob(recent)
 
-	// Active job — always included.
+	// Recent failed job — inside retention window, should be included.
+	recentFailed, _ := NewJob("https://failed.example.com", "https://failed.example.com", JobStageFailed)
+	recentFailed.UpdatedAt = time.Now().UTC()
+	_ = db.UpsertJob(recentFailed)
+
+	// Active job — always included regardless of age.
 	active, _ := NewJob("https://active.example.com", "https://active.example.com", JobStageProcessing)
 	active.UpdatedAt = time.Now().UTC().Add(-2 * time.Hour) // old but non-terminal
 	_ = db.UpsertJob(active)
@@ -100,13 +105,13 @@ func TestMockDatabase_GetActiveJobs_ExcludesAgedTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetActiveJobs: %v", err)
 	}
-	// Should see recent done + active, but not the old done.
+	// Should see active + recentFailed only. Done is always excluded.
 	if len(jobs) != 2 {
-		t.Errorf("expected 2 jobs (recent done + active), got %d", len(jobs))
+		t.Errorf("expected 2 jobs (active + recent failed), got %d", len(jobs))
 	}
 	for _, j := range jobs {
-		if j.ID == old.ID {
-			t.Error("old terminal job should have been excluded by retention window")
+		if j.Stage == JobStageDone {
+			t.Errorf("done job %s should NEVER appear in GetActiveJobs", j.ID)
 		}
 	}
 }

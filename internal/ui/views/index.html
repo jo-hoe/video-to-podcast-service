@@ -151,28 +151,31 @@
 
 {{ block "jobs" . }}
 {{if .Jobs}}
-<h2>Processing</h2>
-<div>
-    {{range .Jobs}}
-    <article>
-        <div style="display:flex; align-items:center; gap:0.75em; flex-wrap:wrap;">
-            <span class="job-stage stage-{{.Stage}}">{{.Stage}}</span>
-            <span>
-                {{if .Title}}
-                    <strong>{{.Title}}</strong>
-                {{else if .VideoURL}}
-                    <a href="{{.VideoURL}}" target="_blank">{{.VideoURL}}</a>
-                {{else}}
-                    <a href="{{.ParentURL}}" target="_blank">{{.ParentURL}}</a>
+<details>
+    <summary>Processing ({{len .Jobs}})</summary>
+    <div>
+        {{range .Jobs}}
+        <article>
+            <div style="display:flex; align-items:center; gap:0.75em; flex-wrap:wrap;">
+                <span class="job-stage stage-{{.Stage}}">{{.Stage}}</span>
+                <span>
+                    {{if .Title}}
+                        <strong>{{.Title}}</strong>
+                    {{else if .VideoURL}}
+                        <a href="{{.VideoURL}}" target="_blank">{{.VideoURL}}</a>
+                    {{else}}
+                        <a href="{{.ParentURL}}" target="_blank">{{.ParentURL}}</a>
+                    {{end}}
+                </span>
+                <time class="updated-time" datetime="{{.UpdatedAt.Format "2006-01-02T15:04:05Z07:00"}}" style="font-size:0.8em; color: var(--pico-muted-color)"></time>
+                {{if .ErrorMessage}}
+                <small style="color:var(--pico-color-red-500)">{{.ErrorMessage}}</small>
                 {{end}}
-            </span>
-            {{if .ErrorMessage}}
-            <small style="color:var(--pico-color-red-500)">{{.ErrorMessage}}</small>
-            {{end}}
-        </div>
-    </article>
-    {{end}}
-</div>
+            </div>
+        </article>
+        {{end}}
+    </div>
+</details>
 {{end}}
 {{ end }}
 
