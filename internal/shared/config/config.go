@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -23,6 +25,7 @@ type Config struct {
 	APIBaseURL  string      `yaml:"apiBaseURL"`
 	Persistence Persistence `yaml:"persistence"`
 	YtDlp       YtDlp       `yaml:"ytDlp"`
+	Jobs        Jobs        `yaml:"jobs"`
 }
 
 // YtDlp holds yt-dlp specific configuration
@@ -35,6 +38,14 @@ type Persistence struct {
 	Database Database `yaml:"database"`
 	Cookies  Cookies  `yaml:"cookies"`
 	Media    Media    `yaml:"media"`
+}
+
+// Jobs holds configuration for the download-job tracker and its cleanup.
+type Jobs struct {
+	// FailedTTL is how long failed and skipped jobs remain visible before the
+	// janitor deletes them. Accepts Kubernetes-style durations (e.g. "30m",
+	// "2h", "1d", "1h30m"). Defaults to 24h.
+	FailedTTL string `yaml:"failedTTL"`
 }
 
 // Database holds database configuration
@@ -255,6 +266,11 @@ func setDefaults(config *Config) error {
 		config.Persistence.Media.MaxParallelProcessing = 1
 	}
 
+	// Default the failed/skipped job TTL to 24h if not specified.
+	if strings.TrimSpace(config.Jobs.FailedTTL) == "" {
+		config.Jobs.FailedTTL = "24h"
+	}
+
 	return nil
 }
 
@@ -274,6 +290,7 @@ func logLoadedConfig(config *Config) {
 	slog.Info("Max Parallel Downloads", "value", config.Persistence.Media.MaxParallelDownloads)
 	slog.Info("Max Parallel Processing", "value", config.Persistence.Media.MaxParallelProcessing)
 	slog.Info("Allow Partial Downloads", "value", config.Persistence.Media.AllowPartialDownloads)
+	slog.Info("Failed Job TTL", "value", config.Jobs.FailedTTL)
 	slog.Info("yt-dlp Verbose", "value", config.YtDlp.Verbose)
 	slog.Info("============================")
 }
@@ -286,4 +303,68 @@ func createDirectoriesFromPaths(paths []string) error {
 		}
 	}
 	return nil
+}
+
+// kubeDurationPattern matches one or more <number><unit> segments where unit is
+// d (days), h (hours), m (minutes), or s (seconds). E.g. "24h", "1d", "1h30m", "90m".
+var kubeDurationPattern = regexp.MustCompile(`^(\d+d)?(\d+h)?(\d+m)?(\d+s)?$`)
+
+// ParseKubeDuration parses a Kubernetes-style duration string into a time.Duration.
+// Unlike time.ParseDuration it supports the "d" (day) unit and composed values
+// like "1d12h". An empty or invalid string returns an error.
+func ParseKubeDuration(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, fmt.Errorf("empty duration")
+	}
+	if !kubeDurationPattern.MatchString(s) {
+		return 0, fmt.Errorf("invalid duration %q (use forms like 30m, 2h, 1d, 1h30m)", s)
+	}
+
+	var total time.Duration
+	units := map[byte]time.Duration{
+		'd': 24 * time.Hour,
+		'h': time.Hour,
+		'm': time.Minute,
+		's': time.Second,
+	}
+	num := ""
+	matched := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			num += string(c)
+			continue
+		}
+		unit, ok := units[c]
+		if !ok || num == "" {
+			return 0, fmt.Errorf("invalid duration %q", s)
+		}
+		n, err := strconv.Atoi(num)
+		if err != nil {
+			return 0, fmt.Errorf("invalid duration %q: %w", s, err)
+		}
+		total += time.Duration(n) * unit
+		num = ""
+		matched = true
+	}
+	if num != "" || !matched {
+		return 0, fmt.Errorf("invalid duration %q (trailing number without unit)", s)
+	}
+	return total, nil
+}
+
+// FailedJobTTL returns the parsed failed/skipped job retention duration, falling
+// back to 24h if the configured value is empty or unparseable.
+func (c *Config) FailedJobTTL() time.Duration {
+	const fallback = 24 * time.Hour
+	if c == nil {
+		return fallback
+	}
+	d, err := ParseKubeDuration(c.Jobs.FailedTTL)
+	if err != nil {
+		slog.Warn("invalid jobs.failedTTL; using default", "value", c.Jobs.FailedTTL, "default", fallback, "err", err)
+		return fallback
+	}
+	return d
 }

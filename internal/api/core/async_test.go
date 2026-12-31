@@ -189,14 +189,18 @@ func TestAsyncPipeline_Playlist_CreatesPerVideoJobs(t *testing.T) {
 
 	cs.runAsyncPipeline(parentURL, placeholder, fake)
 
-	// Placeholder is retired (done) + n per-video jobs (each terminal: done or failed).
+	// Placeholder should be retired (stage=done) — done jobs are excluded from GetActiveJobs.
+	if placeholder.Stage != database.JobStageDone {
+		t.Errorf("expected placeholder stage done, got %q", placeholder.Stage)
+	}
+
+	// GetActiveJobs excludes done, so we see only the n per-video jobs (failed — no real file).
 	jobs, err := db.GetActiveJobs(time.Hour)
 	if err != nil {
 		t.Fatalf("GetActiveJobs: %v", err)
 	}
-	// n+1 total rows: placeholder (done) + n per-video jobs.
-	if len(jobs) != n+1 {
-		t.Errorf("expected %d jobs, got %d (stages: %v)", n+1, len(jobs), jobStages(jobs))
+	if len(jobs) != n {
+		t.Errorf("expected %d per-video jobs, got %d (stages: %v)", n, len(jobs), jobStages(jobs))
 	}
 	assertAllJobStages(t, db, database.JobStageDone, database.JobStageFailed)
 }

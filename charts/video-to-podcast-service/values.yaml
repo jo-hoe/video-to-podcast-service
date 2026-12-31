@@ -234,6 +234,16 @@ media:
   maxParallelProcessing: 1
   allowPartialDownloads: true
 
+# -- Download job tracking configuration (API component only)
+jobs:
+  # -- How long failed and skipped download jobs remain visible in the UI before
+  # the janitor removes them. Accepts Kubernetes-style durations: s (seconds),
+  # m (minutes), h (hours), d (days), or composed values like "1h30m", "2d".
+  # Successful (done) jobs are always hidden immediately — the podcast item in
+  # the list is the visible record of a completed download.
+  # Examples: "30m", "6h", "1d", "2d12h"
+  failedTTL: "24h"
+
 nodeSelector: {}
 
 tolerations: []

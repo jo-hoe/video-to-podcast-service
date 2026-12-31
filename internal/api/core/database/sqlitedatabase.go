@@ -249,18 +249,25 @@ func (s *SQLiteDatabase) UpsertJob(job *Job) error {
 	return nil
 }
 
-// GetActiveJobs returns all non-terminal jobs plus terminal jobs updated within retention.
+// GetActiveJobs returns all non-terminal jobs plus failed/skipped jobs updated within
+// retention. Done jobs are always excluded — a completed podcast item in the list is
+// the visible record of success.
 func (s *SQLiteDatabase) GetActiveJobs(retention time.Duration) ([]*Job, error) {
 	cutoff := time.Now().UTC().Add(-retention)
-	terminal := stagePlaceholders(terminalJobStages)
-	// jobsTableName and terminal are both derived from package-level constants,
-	// not from user input, so SQL injection is not possible here.
+	// Active (non-terminal) jobs are always returned. Failed/skipped are returned
+	// only within the retention window. Done is never returned.
+	// All values in the query are package-level constants, not user input.
 	//nolint:gosec // G201: table name and stage values are package constants
 	query := fmt.Sprintf(
 		`SELECT id, parent_url, video_url, title, stage, error_message, created_at, updated_at
 		 FROM %s
-		 WHERE stage NOT IN (%s) OR updated_at >= ?
-		 ORDER BY updated_at DESC`, jobsTableName, terminal)
+		 WHERE stage IN (%s)
+		    OR (stage IN ('%s', '%s') AND updated_at >= ?)
+		 ORDER BY updated_at DESC`,
+		jobsTableName,
+		stagePlaceholders(activeJobStages),
+		JobStageFailed, JobStageSkipped,
+	)
 	rows, err := s.db.QueryContext(context.Background(), query, cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("querying active jobs: %w", err)
@@ -296,6 +303,25 @@ func (s *SQLiteDatabase) DeleteTerminalJobsBefore(cutoff time.Time) (int, error)
 	)
 	if err != nil {
 		return 0, fmt.Errorf("deleting terminal jobs: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("rows affected: %w", err)
+	}
+	return int(n), nil
+}
+
+// DeleteDoneJobsBefore removes only 'done' jobs with updated_at before cutoff.
+// This allows done jobs to be cleaned up on a shorter schedule than failed/skipped.
+//
+//nolint:gosec // G201: table name and stage values are package constants
+func (s *SQLiteDatabase) DeleteDoneJobsBefore(cutoff time.Time) (int, error) {
+	result, err := s.db.ExecContext(context.Background(), fmt.Sprintf(
+		`DELETE FROM %s WHERE stage = '%s' AND updated_at < ?`, jobsTableName, JobStageDone),
+		cutoff.UTC(),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("deleting done jobs: %w", err)
 	}
 	n, err := result.RowsAffected()
 	if err != nil {

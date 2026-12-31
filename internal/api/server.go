@@ -20,10 +20,12 @@ import (
 )
 
 const (
-	// jobCleanupInterval controls how often the janitor removes old terminal jobs.
+	// jobCleanupInterval controls how often the janitor runs.
 	jobCleanupInterval = 5 * time.Minute
-	// jobCleanupRetention matches the UI visibility window: jobs older than this are deleted.
-	jobCleanupRetention = 10 * time.Minute
+	// doneJobRetention is the short window for cleaning up 'done' jobs. Done jobs are
+	// hidden from the UI immediately (the podcast item is the visible record), so they
+	// only need to stay around long enough to avoid orphaned rows.
+	doneJobRetention = 10 * time.Minute
 )
 
 // StartAPIServer configures and starts the API HTTP server. It blocks until the
@@ -36,6 +38,9 @@ func StartAPIServer(databaseService database.DatabaseService, cfg *config.Config
 		panic(err)
 	}
 
+	failedTTL := cfg.FailedJobTTL()
+	slog.Info("job retention", "failedTTL", failedTTL, "doneRetention", doneJobRetention)
+
 	// Mark any jobs left in-flight by a previous run as failed so they don't appear stuck.
 	if n, err := databaseService.FailInterruptedJobs(); err != nil {
 		slog.Error("failed to mark interrupted jobs", "err", err)
@@ -43,15 +48,15 @@ func StartAPIServer(databaseService database.DatabaseService, cfg *config.Config
 		slog.Info("marked interrupted jobs as failed", "count", n)
 	}
 
-	// Run once immediately to clear aged terminal jobs left over from before the restart.
-	cleanupTerminalJobs(databaseService)
+	// Run once immediately to clear aged jobs left over from before the restart.
+	cleanupJobs(databaseService, failedTTL)
 
-	// Background janitor: periodically delete terminal jobs older than the retention window.
+	// Background janitor: periodically delete old jobs using per-category cutoffs.
 	go func() {
 		ticker := time.NewTicker(jobCleanupInterval)
 		defer ticker.Stop()
 		for range ticker.C {
-			cleanupTerminalJobs(databaseService)
+			cleanupJobs(databaseService, failedTTL)
 		}
 	}()
 
@@ -61,7 +66,7 @@ func StartAPIServer(databaseService database.DatabaseService, cfg *config.Config
 	coreService := core.NewCoreService(databaseService, cfg.Persistence.Media.MediaPath, &cfg.Persistence.Cookies, &cfg.Persistence.Media, &cfg.YtDlp)
 
 	defaultPortStr := strconv.Itoa(cfg.Port)
-	apiService := handlers.NewAPIService(coreService, defaultPortStr)
+	apiService := handlers.NewAPIService(coreService, defaultPortStr, failedTTL)
 	apiService.SetAPIRoutes(e)
 
 	port := strconv.Itoa(cfg.Port)
@@ -70,10 +75,19 @@ func StartAPIServer(databaseService database.DatabaseService, cfg *config.Config
 	e.Logger.Fatal(e.Start(fmt.Sprintf(":%s", port)))
 }
 
-// cleanupTerminalJobs deletes terminal jobs older than jobCleanupRetention.
-func cleanupTerminalJobs(db database.DatabaseService) {
-	cutoff := time.Now().UTC().Add(-jobCleanupRetention)
-	if n, err := db.DeleteTerminalJobsBefore(cutoff); err != nil {
+// cleanupJobs deletes aged jobs using per-category retention windows:
+//   - done jobs: removed after doneJobRetention (short, since they're hidden from UI immediately)
+//   - failed/skipped: removed after failedTTL (configurable, default 24h)
+func cleanupJobs(db database.DatabaseService, failedTTL time.Duration) {
+	doneCutoff := time.Now().UTC().Add(-doneJobRetention)
+	if n, err := db.DeleteDoneJobsBefore(doneCutoff); err != nil {
+		slog.Error("failed to delete done jobs", "err", err)
+	} else if n > 0 {
+		slog.Info("deleted done jobs", "count", n)
+	}
+
+	failedCutoff := time.Now().UTC().Add(-failedTTL)
+	if n, err := db.DeleteTerminalJobsBefore(failedCutoff); err != nil {
 		slog.Error("failed to delete terminal jobs", "err", err)
 	} else if n > 0 {
 		slog.Info("deleted terminal jobs", "count", n)

@@ -25,5 +25,7 @@ data:
         maxParallelDownloads: {{ .Values.media.maxParallelDownloads }}
         maxParallelProcessing: {{ .Values.media.maxParallelProcessing }}
         allowPartialDownloads: {{ .Values.media.allowPartialDownloads }}
+    jobs:
+      failedTTL: {{ .Values.jobs.failedTTL | quote }}
     ytDlp:
       verbose: {{ .Values.ytDlp.verbose }}

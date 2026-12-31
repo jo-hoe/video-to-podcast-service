@@ -20,7 +20,8 @@ type DatabaseService interface {
 
 	// UpsertJob inserts or replaces a download job row.
 	UpsertJob(job *Job) error
-	// GetActiveJobs returns all non-terminal jobs plus terminal jobs updated within the retention window.
+	// GetActiveJobs returns all non-terminal jobs plus non-done terminal jobs updated within the retention window.
+	// 'done' jobs are always excluded — successful jobs are represented by their podcast item in the list.
 	GetActiveJobs(retention time.Duration) ([]*Job, error)
 	// FailInterruptedJobs marks any in-progress jobs as failed (e.g. interrupted by a restart).
 	// Returns the number of rows updated.
@@ -28,4 +29,7 @@ type DatabaseService interface {
 	// DeleteTerminalJobsBefore removes terminal (done/failed/skipped) jobs older than cutoff.
 	// Returns the number of rows deleted.
 	DeleteTerminalJobsBefore(cutoff time.Time) (int, error)
+	// DeleteDoneJobsBefore removes only 'done' jobs older than cutoff for the short-lived cleanup.
+	// Returns the number of rows deleted.
+	DeleteDoneJobsBefore(cutoff time.Time) (int, error)
 }

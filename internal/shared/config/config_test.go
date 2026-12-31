@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestMakeAbsolutePathFromRoot_AbsoluteUnchanged(t *testing.T) {
@@ -102,5 +103,82 @@ func TestCreateDirectoriesFromPaths(t *testing.T) {
 		if !info.IsDir() {
 			t.Fatalf("expected a directory at %s", p)
 		}
+	}
+}
+
+// --- ParseKubeDuration ---
+
+func TestParseKubeDuration_ValidValues(t *testing.T) {
+	tests := []struct {
+		input string
+		want  time.Duration
+	}{
+		{"30s", 30 * time.Second},
+		{"5m", 5 * time.Minute},
+		{"2h", 2 * time.Hour},
+		{"1d", 24 * time.Hour},
+		{"2d", 48 * time.Hour},
+		{"1h30m", 90 * time.Minute},
+		{"1d12h", 36 * time.Hour},
+		{"1d2h3m4s", 24*time.Hour + 2*time.Hour + 3*time.Minute + 4*time.Second},
+		{"24h", 24 * time.Hour},
+		{"90m", 90 * time.Minute},
+	}
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			got, err := ParseKubeDuration(tc.input)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("ParseKubeDuration(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseKubeDuration_InvalidValues(t *testing.T) {
+	invalid := []string{
+		"",
+		"abc",
+		"1x",
+		"1",
+		"-1h",
+		"1h2d", // wrong order
+	}
+	for _, s := range invalid {
+		t.Run(s, func(t *testing.T) {
+			_, err := ParseKubeDuration(s)
+			if err == nil {
+				t.Errorf("ParseKubeDuration(%q) expected error, got nil", s)
+			}
+		})
+	}
+}
+
+func TestFailedJobTTL_UsesDefault_WhenEmpty(t *testing.T) {
+	cfg := &Config{}
+	cfg.Jobs.FailedTTL = ""
+	got := cfg.FailedJobTTL()
+	if got != 24*time.Hour {
+		t.Errorf("expected 24h default, got %v", got)
+	}
+}
+
+func TestFailedJobTTL_ParsesConfiguredValue(t *testing.T) {
+	cfg := &Config{}
+	cfg.Jobs.FailedTTL = "2d"
+	got := cfg.FailedJobTTL()
+	if got != 48*time.Hour {
+		t.Errorf("expected 48h for 2d, got %v", got)
+	}
+}
+
+func TestFailedJobTTL_FallsBackOnInvalid(t *testing.T) {
+	cfg := &Config{}
+	cfg.Jobs.FailedTTL = "bad"
+	got := cfg.FailedJobTTL()
+	if got != 24*time.Hour {
+		t.Errorf("expected 24h fallback for invalid, got %v", got)
 	}
 }

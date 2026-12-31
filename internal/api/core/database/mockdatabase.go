@@ -100,14 +100,17 @@ func (m *MockDatabase) UpsertJob(job *Job) error {
 	return nil
 }
 
-// GetActiveJobs returns non-terminal jobs plus terminal jobs updated within retention.
+// GetActiveJobs returns non-terminal jobs plus failed/skipped jobs updated within retention.
+// Done jobs are excluded.
 func (m *MockDatabase) GetActiveJobs(retention time.Duration) ([]*Job, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	cutoff := time.Now().UTC().Add(-retention)
 	var jobs []*Job
 	for _, j := range m.Jobs {
-		if !isTerminal(j.Stage) || j.UpdatedAt.After(cutoff) {
+		active := !isTerminal(j.Stage)
+		failedOrSkipped := (j.Stage == JobStageFailed || j.Stage == JobStageSkipped) && j.UpdatedAt.After(cutoff)
+		if active || failedOrSkipped {
 			cp := *j
 			jobs = append(jobs, &cp)
 		}
@@ -138,6 +141,20 @@ func (m *MockDatabase) DeleteTerminalJobsBefore(cutoff time.Time) (int, error) {
 	n := 0
 	for id, j := range m.Jobs {
 		if isTerminal(j.Stage) && j.UpdatedAt.Before(cutoff) {
+			delete(m.Jobs, id)
+			n++
+		}
+	}
+	return n, nil
+}
+
+// DeleteDoneJobsBefore removes only 'done' jobs older than cutoff.
+func (m *MockDatabase) DeleteDoneJobsBefore(cutoff time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for id, j := range m.Jobs {
+		if j.Stage == JobStageDone && j.UpdatedAt.Before(cutoff) {
 			delete(m.Jobs, id)
 			n++
 		}

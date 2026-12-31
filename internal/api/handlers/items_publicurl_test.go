@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core"
 	"github.com/jo-hoe/video-to-podcast-service/internal/api/core/database"
@@ -33,7 +34,7 @@ func TestItemsHandler_LinksUsePublicBaseURL(t *testing.T) {
 		AudioFilePath: "/media/My Feed/ep_1.mp3",
 	}
 	coreSvc := core.NewCoreService(db, "/media", nil, nil, nil)
-	svc := NewAPIService(coreSvc, "8080")
+	svc := NewAPIService(coreSvc, "8080", 24*time.Hour)
 
 	e := echo.New()
 	// Simulate the UI's in-cluster call: request Host is the internal API service.

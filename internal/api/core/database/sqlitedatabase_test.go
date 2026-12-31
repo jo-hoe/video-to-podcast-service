@@ -203,15 +203,15 @@ func TestDeleteTerminalJobsBefore(t *testing.T) {
 	old := time.Now().UTC().Add(-20 * time.Minute)
 	recent := time.Now().UTC()
 
-	// Old done job — should be deleted.
-	j1, _ := NewJob("https://example.com/old", "https://example.com/old", JobStageDone)
+	// Old failed job — should be deleted (failed + old).
+	j1, _ := NewJob("https://example.com/old-failed", "https://example.com/old-failed", JobStageFailed)
 	j1.UpdatedAt = old
 	if err := db.UpsertJob(j1); err != nil {
 		t.Fatalf("failed to upsert j1: %v", err)
 	}
 
-	// Recent done job — should be kept.
-	j2, _ := NewJob("https://example.com/recent", "https://example.com/recent", JobStageDone)
+	// Recent failed job — should be kept (within cutoff).
+	j2, _ := NewJob("https://example.com/recent-failed", "https://example.com/recent-failed", JobStageFailed)
 	j2.UpdatedAt = recent
 	if err := db.UpsertJob(j2); err != nil {
 		t.Fatalf("failed to upsert j2: %v", err)
@@ -233,13 +233,14 @@ func TestDeleteTerminalJobsBefore(t *testing.T) {
 		t.Errorf("expected 1 deleted, got %d", n)
 	}
 
-	// The active job and the recent done job must still exist.
-	jobs, err := db.GetActiveJobs(30 * time.Minute)
+	// Use a generous retention (1h) so recent failed + active both appear.
+	jobs, err := db.GetActiveJobs(time.Hour)
 	if err != nil {
 		t.Fatalf("GetActiveJobs failed: %v", err)
 	}
+	// active + recent failed = 2
 	if len(jobs) != 2 {
-		t.Errorf("expected 2 remaining jobs, got %d", len(jobs))
+		t.Errorf("expected 2 remaining jobs (active + recent failed), got %d", len(jobs))
 	}
 }
 
