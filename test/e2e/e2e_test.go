@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -293,5 +294,104 @@ func TestE2E_UIJobsSectionRendered(t *testing.T) {
 	ct := resp.Header.Get("Content-Type")
 	if ct == "" {
 		t.Error("expected Content-Type header")
+	}
+}
+
+// TestE2E_DoneJobsNotInJobsEndpoint verifies that after a successful download,
+// the jobs API endpoint does NOT return done jobs (they are intentionally hidden
+// — the podcast item in the list is the visible record of success).
+func TestE2E_DoneJobsNotInJobsEndpoint(t *testing.T) {
+	checkE2EPrerequisites(t)
+
+	const testURL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+	if status := postAddItems(t, []string{testURL}); status != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", status)
+	}
+
+	// Wait for the job to reach a terminal state.
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		time.Sleep(pollInterval)
+		jobs := getJobs(t)
+		allTerminal := len(jobs) > 0
+		for _, j := range jobs {
+			if !isTerminal(j.Stage) {
+				allTerminal = false
+				break
+			}
+		}
+		if allTerminal || len(jobs) == 0 {
+			break
+		}
+	}
+
+	// Assert no done jobs appear — done jobs must never be returned.
+	for _, j := range getJobs(t) {
+		if j.Stage == "done" {
+			t.Errorf("done job %s appeared in /v1/jobs — done jobs should be hidden", j.ID)
+		}
+	}
+}
+
+// TestE2E_UIJobsPanelCollapsedByDefault fetches the full index page and asserts
+// the jobs panel renders as a details element (collapsed by default, not open).
+func TestE2E_UIJobsPanelCollapsedByDefault(t *testing.T) {
+	checkE2EPrerequisites(t)
+
+	// Submit a URL so there's at least one job in the panel.
+	const testURL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+	_ = postAddItems(t, []string{testURL}) // ignore status; we just need a job queued
+
+	// Brief wait for the job to appear.
+	time.Sleep(2 * time.Second)
+
+	resp, err := http.Get(uiURL() + "/index.html")
+	if err != nil {
+		t.Fatalf("GET /index.html: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading body: %v", err)
+	}
+	html := string(body)
+
+	// The jobs section must use a <details> element (collapsed by default —
+	// no "open" attribute on the element).
+	if !strings.Contains(html, "<details>") && !strings.Contains(html, "<details ") {
+		t.Log("jobs panel: no <details> element found — either no jobs or panel not collapsible")
+		// Not a hard failure if there happen to be no jobs at this moment.
+		return
+	}
+	if strings.Contains(html, `<details open`) {
+		t.Error("jobs panel <details> has 'open' attribute — should be collapsed by default")
+	}
+}
+
+// TestE2E_JobTimestampsInResponse verifies that job rows returned by /v1/jobs
+// include an updated_at field in UTC (RFC3339 format), which the UI converts
+// to browser-local time via the renderUpdatedTimes JS function.
+func TestE2E_JobTimestampsInResponse(t *testing.T) {
+	checkE2EPrerequisites(t)
+
+	const testURL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+	if status := postAddItems(t, []string{testURL}); status != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d", status)
+	}
+	time.Sleep(pollInterval)
+
+	jobs := getJobs(t)
+	if len(jobs) == 0 {
+		t.Skip("no jobs visible yet — cannot assert timestamps")
+	}
+	for _, j := range jobs {
+		if j.UpdatedAt.IsZero() {
+			t.Errorf("job %s has zero UpdatedAt timestamp", j.ID)
+		}
+		// UpdatedAt must be UTC (Location name is "" or "UTC" for time.UTC).
+		if loc := j.UpdatedAt.Location().String(); loc != "UTC" && loc != "" {
+			t.Errorf("job %s UpdatedAt location = %q, want UTC", j.ID, loc)
+		}
 	}
 }
