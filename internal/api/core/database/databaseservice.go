@@ -20,6 +20,10 @@ type DatabaseService interface {
 
 	// UpsertJob inserts or replaces a download job row.
 	UpsertJob(job *Job) error
+	// GetJobByID returns the job with the given ID, or (nil, nil) if not found.
+	GetJobByID(id string) (*Job, error)
+	// DeleteJob removes the job with the given ID. It is a no-op if the job does not exist.
+	DeleteJob(id string) error
 	// GetActiveJobs returns all non-terminal jobs plus non-done terminal jobs updated within the retention window.
 	// 'done' jobs are always excluded — successful jobs are represented by their podcast item in the list.
 	GetActiveJobs(retention time.Duration) ([]*Job, error)

@@ -51,13 +51,13 @@ func (t *TwitchAudioDownloader) IsVideoSupported(url string) bool {
 }
 
 // CheckVideoAvailability returns nil if the stream can be downloaded, ErrVideoLive if it is live, or an error otherwise.
-func (t *TwitchAudioDownloader) CheckVideoAvailability(url string) error {
+func (t *TwitchAudioDownloader) CheckVideoAvailability(ctx context.Context, url string) error {
 	slog.Info("checking video availability", "url", url)
 
 	args := t.buildBaseArgs(true)
 	args = append(args, "--print", downloader.LiveStatusKey, url)
 
-	cmd := exec.CommandContext(context.Background(), "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
+	cmd := exec.CommandContext(ctx, "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
 	output, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("yt-dlp availability check failed: %w", err)
@@ -72,29 +72,29 @@ func (t *TwitchAudioDownloader) CheckVideoAvailability(url string) error {
 }
 
 // ListIndividualVideoURLs returns the input URL as a single-element slice; Twitch URLs are not expanded.
-func (t *TwitchAudioDownloader) ListIndividualVideoURLs(url string) ([]string, error) {
+func (t *TwitchAudioDownloader) ListIndividualVideoURLs(_ context.Context, url string) ([]string, error) {
 	return []string{url}, nil
 }
 
 // Download downloads the audio for a single Twitch URL into targetPath and returns the resulting file path.
 // It is a convenience wrapper around DownloadRaw followed by ProcessAndFinalize.
-func (t *TwitchAudioDownloader) Download(url string, targetPath string) (string, error) {
-	raw, err := t.DownloadRaw(url)
+func (t *TwitchAudioDownloader) Download(ctx context.Context, url string, targetPath string) (string, error) {
+	raw, err := t.DownloadRaw(ctx, url)
 	if err != nil {
 		return "", err
 	}
-	return t.ProcessAndFinalize(raw, targetPath)
+	return t.ProcessAndFinalize(ctx, raw, targetPath)
 }
 
 // DownloadRaw performs only the network-bound download into a temporary directory.
-func (t *TwitchAudioDownloader) DownloadRaw(url string) (*downloader.RawDownload, error) {
+func (t *TwitchAudioDownloader) DownloadRaw(ctx context.Context, url string) (*downloader.RawDownload, error) {
 	tempPath, err := os.MkdirTemp(t.mediaConfig.TempPath, "twitch-download-")
 	if err != nil {
 		return nil, fmt.Errorf("creating temp download directory: %w", err)
 	}
 
 	slog.Info("downloading", "url", url, "tempPath", tempPath)
-	filePaths, err := t.download(tempPath, url)
+	filePaths, err := t.download(ctx, tempPath, url)
 	if err != nil {
 		if rmErr := os.RemoveAll(tempPath); rmErr != nil {
 			slog.Warn("error removing temp directory", "err", rmErr)
@@ -115,7 +115,7 @@ func (t *TwitchAudioDownloader) DownloadRaw(url string) (*downloader.RawDownload
 
 // ProcessAndFinalize sets metadata on the downloaded file, moves it under targetPath,
 // and removes the temp directory (even if processing fails).
-func (t *TwitchAudioDownloader) ProcessAndFinalize(raw *downloader.RawDownload, targetPath string) (string, error) {
+func (t *TwitchAudioDownloader) ProcessAndFinalize(_ context.Context, raw *downloader.RawDownload, targetPath string) (string, error) {
 	defer func() {
 		if err := os.RemoveAll(raw.TempDir); err != nil {
 			slog.Warn("error removing temp directory", "err", err)
@@ -138,7 +138,7 @@ func (t *TwitchAudioDownloader) ProcessAndFinalize(raw *downloader.RawDownload, 
 	return result, nil
 }
 
-func (t *TwitchAudioDownloader) download(targetDirectory string, url string) ([]string, error) {
+func (t *TwitchAudioDownloader) download(ctx context.Context, targetDirectory string, url string) ([]string, error) {
 	tempFilenameTemplate := fmt.Sprintf("%s%c%s", targetDirectory, os.PathSeparator, "%(uploader)s/%(title)s_%(id)s.%(ext)s")
 
 	args := t.buildBaseArgs(false)
@@ -152,7 +152,7 @@ func (t *TwitchAudioDownloader) download(targetDirectory string, url string) ([]
 		url,
 	)
 
-	cmd := exec.CommandContext(context.Background(), "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
+	cmd := exec.CommandContext(ctx, "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
 	slog.Info("constructed yt-dlp command", "args", args)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

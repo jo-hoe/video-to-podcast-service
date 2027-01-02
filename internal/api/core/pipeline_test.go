@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -40,26 +41,26 @@ type fakeDownloader struct {
 
 	// listURLsFunc, if set, overrides ListIndividualVideoURLs. Use it to simulate
 	// playlists (return N URLs) or resolution errors.
-	listURLsFunc func(url string) ([]string, error)
+	listURLsFunc func(ctx context.Context, url string) ([]string, error)
 	// checkAvailabilityFunc, if set, overrides CheckVideoAvailability. Use it to
 	// simulate live-stream or unavailable-video errors.
-	checkAvailabilityFunc func(url string) error
+	checkAvailabilityFunc func(ctx context.Context, url string) error
 	// downloadRawFunc, if set, overrides DownloadRaw. Use it to simulate download
-	// failures (return a non-nil error on every call to exhaust retries instantly).
-	downloadRawFunc func(url string) (*downloader.RawDownload, error)
+	// failures or cancellation behaviour.
+	downloadRawFunc func(ctx context.Context, url string) (*downloader.RawDownload, error)
 }
 
-func (f *fakeDownloader) Download(url string, path string) (string, error) {
-	raw, err := f.DownloadRaw(url)
+func (f *fakeDownloader) Download(ctx context.Context, url string, path string) (string, error) {
+	raw, err := f.DownloadRaw(ctx, url)
 	if err != nil {
 		return "", err
 	}
-	return f.ProcessAndFinalize(raw, path)
+	return f.ProcessAndFinalize(ctx, raw, path)
 }
 
-func (f *fakeDownloader) DownloadRaw(url string) (*downloader.RawDownload, error) {
+func (f *fakeDownloader) DownloadRaw(ctx context.Context, url string) (*downloader.RawDownload, error) {
 	if f.downloadRawFunc != nil {
-		return f.downloadRawFunc(url)
+		return f.downloadRawFunc(ctx, url)
 	}
 
 	cur := f.downloadsInFlight.Add(1)
@@ -79,7 +80,7 @@ func (f *fakeDownloader) DownloadRaw(url string) (*downloader.RawDownload, error
 	return &downloader.RawDownload{FilePath: "fake-" + url + ".mp3", TempDir: "fake-tmp-" + url, SourceURL: url}, nil
 }
 
-func (f *fakeDownloader) ProcessAndFinalize(raw *downloader.RawDownload, _ string) (string, error) {
+func (f *fakeDownloader) ProcessAndFinalize(_ context.Context, raw *downloader.RawDownload, _ string) (string, error) {
 	cur := f.processingInFlight.Add(1)
 	for {
 		prev := f.maxProcessingSeen.Load()
@@ -107,16 +108,16 @@ func (f *fakeDownloader) ProcessAndFinalize(raw *downloader.RawDownload, _ strin
 
 func (f *fakeDownloader) IsVideoSupported(string) bool { return true }
 
-func (f *fakeDownloader) CheckVideoAvailability(url string) error {
+func (f *fakeDownloader) CheckVideoAvailability(ctx context.Context, url string) error {
 	if f.checkAvailabilityFunc != nil {
-		return f.checkAvailabilityFunc(url)
+		return f.checkAvailabilityFunc(ctx, url)
 	}
 	return nil
 }
 
-func (f *fakeDownloader) ListIndividualVideoURLs(u string) ([]string, error) {
+func (f *fakeDownloader) ListIndividualVideoURLs(ctx context.Context, u string) ([]string, error) {
 	if f.listURLsFunc != nil {
-		return f.listURLsFunc(u)
+		return f.listURLsFunc(ctx, u)
 	}
 	return []string{u}, nil
 }
@@ -146,7 +147,7 @@ func TestRunDownloadPipeline_ProcessesEveryURL(t *testing.T) {
 		urls[i] = fmt.Sprintf("https://example.com/v%d", i)
 	}
 
-	cs.runDownloadPipeline(urls, nilJobs(len(urls)), fake)
+	cs.runDownloadPipeline(context.Background(), urls, nilJobs(len(urls)), fake)
 
 	if len(fake.downloadedURLs) != len(urls) {
 		t.Errorf("expected %d downloads, got %d", len(urls), len(fake.downloadedURLs))
@@ -165,25 +166,10 @@ func TestRunDownloadPipeline_RespectsMaxParallelDownloads(t *testing.T) {
 		urls[i] = fmt.Sprintf("https://example.com/v%d", i)
 	}
 
-	cs.runDownloadPipeline(urls, nilJobs(len(urls)), fake)
+	cs.runDownloadPipeline(context.Background(), urls, nilJobs(len(urls)), fake)
 
 	if got := fake.maxDownloadsSeen.Load(); got > 2 {
 		t.Errorf("max concurrent downloads = %d, want <= 2", got)
-	}
-}
-
-func TestRunDownloadPipeline_DefaultsToSerialWhenUnset(t *testing.T) {
-	// Zero/invalid config values must default to 1, not deadlock or panic.
-	cs := newPipelineTestService(0, 0)
-	fake := &fakeDownloader{}
-
-	cs.runDownloadPipeline([]string{"https://example.com/only"}, nilJobs(1), fake)
-
-	if len(fake.processedTempDirs) != 1 {
-		t.Errorf("expected 1 processed item, got %d", len(fake.processedTempDirs))
-	}
-	if got := fake.maxDownloadsSeen.Load(); got > 1 {
-		t.Errorf("max concurrent downloads = %d, want <= 1 when unset", got)
 	}
 }
 
@@ -196,18 +182,30 @@ func TestRunDownloadPipeline_RespectsMaxParallelProcessing(t *testing.T) {
 		urls[i] = fmt.Sprintf("https://example.com/v%d", i)
 	}
 
-	cs.runDownloadPipeline(urls, nilJobs(len(urls)), fake)
+	cs.runDownloadPipeline(context.Background(), urls, nilJobs(len(urls)), fake)
 
 	if got := fake.maxProcessingSeen.Load(); got > 2 {
 		t.Errorf("max concurrent processing = %d, want <= 2", got)
 	}
 }
 
+func TestRunDownloadPipeline_DefaultsToSerialWhenUnset(t *testing.T) {
+	// Zero/invalid config values must default to 1, not deadlock or panic.
+	cs := newPipelineTestService(0, 0)
+	fake := &fakeDownloader{}
+
+	cs.runDownloadPipeline(context.Background(), []string{"https://example.com/only"}, nilJobs(1), fake)
+
+	if len(fake.processedTempDirs) != 1 {
+		t.Errorf("expected 1 processed item, got %d", len(fake.processedTempDirs))
+	}
+	if got := fake.maxDownloadsSeen.Load(); got > 1 {
+		t.Errorf("max concurrent downloads = %d, want <= 1 when unset", got)
+	}
+}
+
 // TestGlobalDownloadLimit_AcrossConcurrentSubmissions is the regression test for the
-// bug where MaxParallelDownloads was enforced per-submission instead of service-wide:
-// two separate single-video submissions each got their own semaphore of 1, so two
-// downloads ran at once. With a shared service-wide gate, the limit must hold across
-// all pipelines running on the same CoreService at the same time.
+// bug where MaxParallelDownloads was enforced per-submission instead of service-wide.
 func TestGlobalDownloadLimit_AcrossConcurrentSubmissions(t *testing.T) {
 	cs := newPipelineTestService(1, 4) // download limit 1, processing generous
 	fake := &fakeDownloader{}
@@ -216,10 +214,8 @@ func TestGlobalDownloadLimit_AcrossConcurrentSubmissions(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range submissions {
 		wg.Go(func() {
-			// Each goroutine mimics a separate addItems submission: its own
-			// runDownloadPipeline call, sharing the one CoreService (and thus its gates).
 			url := fmt.Sprintf("https://example.com/sub%d", i)
-			cs.runDownloadPipeline([]string{url}, nilJobs(1), fake)
+			cs.runDownloadPipeline(context.Background(), []string{url}, nilJobs(1), fake)
 		})
 	}
 	wg.Wait()
@@ -233,8 +229,7 @@ func TestGlobalDownloadLimit_AcrossConcurrentSubmissions(t *testing.T) {
 }
 
 // TestGlobalProcessingLimit_AcrossConcurrentSubmissions is the processing-stage analog
-// of the download regression test: MaxParallelProcessing must also be a service-wide
-// limit, not per-submission.
+// of the download regression test.
 func TestGlobalProcessingLimit_AcrossConcurrentSubmissions(t *testing.T) {
 	cs := newPipelineTestService(4, 1) // processing limit 1, downloads generous
 	fake := &fakeDownloader{processSleep: 20 * time.Millisecond}
@@ -244,7 +239,7 @@ func TestGlobalProcessingLimit_AcrossConcurrentSubmissions(t *testing.T) {
 	for i := range submissions {
 		wg.Go(func() {
 			url := fmt.Sprintf("https://example.com/sub%d", i)
-			cs.runDownloadPipeline([]string{url}, nilJobs(1), fake)
+			cs.runDownloadPipeline(context.Background(), []string{url}, nilJobs(1), fake)
 		})
 	}
 	wg.Wait()
