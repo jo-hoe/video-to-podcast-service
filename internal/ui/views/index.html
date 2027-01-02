@@ -83,11 +83,14 @@
         </form>
         <section id="result"></section>
 
-        <section id="jobs-section"
-            hx-get="/htmx/jobs"
-            hx-trigger="every 3s"
-            hx-swap="innerHTML">
-            {{ template "jobs" . }}
+        <section id="jobs-section">
+            <details id="jobs-details" {{if not .Jobs}}hidden{{end}}
+                hx-get="/htmx/jobs"
+                hx-trigger="every 3s"
+                hx-target="#jobs-details"
+                hx-swap="innerHTML">
+                {{ template "jobs" . }}
+            </details>
         </section>
 
         <section id="items-section"
@@ -133,6 +136,13 @@
 
     document.body.addEventListener('htmx:afterSwap', function (evt) {
         renderUpdatedTimes(evt.target || document);
+
+        // Show the Processing panel only when there are jobs. The panel's
+        // open/closed state lives on the persistent #jobs-details node (which is
+        // never replaced by the poll), so toggling `hidden` here never disturbs it.
+        if (evt.target && evt.target.id === 'jobs-details') {
+            evt.target.hidden = !evt.target.querySelector('article');
+        }
     });
 
     // Suppress polling errors from being logged as hard failures in the console
@@ -150,33 +160,29 @@
 {{ end }}
 
 {{ block "jobs" . }}
-{{if .Jobs}}
-<details>
-    <summary>Processing ({{len .Jobs}})</summary>
-    <div>
-        {{range .Jobs}}
-        <article>
-            <div style="display:flex; align-items:center; gap:0.75em; flex-wrap:wrap;">
-                <span class="job-stage stage-{{.Stage}}">{{.Stage}}</span>
-                <span>
-                    {{if .Title}}
-                        <strong>{{.Title}}</strong>
-                    {{else if .VideoURL}}
-                        <a href="{{.VideoURL}}" target="_blank">{{.VideoURL}}</a>
-                    {{else}}
-                        <a href="{{.ParentURL}}" target="_blank">{{.ParentURL}}</a>
-                    {{end}}
-                </span>
-                <time class="updated-time" datetime="{{.UpdatedAt.Format "2006-01-02T15:04:05Z07:00"}}" style="font-size:0.8em; color: var(--pico-muted-color)"></time>
-                {{if .ErrorMessage}}
-                <small style="color:var(--pico-color-red-500)">{{.ErrorMessage}}</small>
+<summary>Processing ({{len .Jobs}})</summary>
+<div>
+    {{range .Jobs}}
+    <article>
+        <div style="display:flex; align-items:center; gap:0.75em; flex-wrap:wrap;">
+            <span class="job-stage stage-{{.Stage}}">{{.Stage}}</span>
+            <span>
+                {{if .Title}}
+                    <strong>{{.Title}}</strong>
+                {{else if .VideoURL}}
+                    <a href="{{.VideoURL}}" target="_blank">{{.VideoURL}}</a>
+                {{else}}
+                    <a href="{{.ParentURL}}" target="_blank">{{.ParentURL}}</a>
                 {{end}}
-            </div>
-        </article>
-        {{end}}
-    </div>
-</details>
-{{end}}
+            </span>
+            <time class="updated-time" datetime="{{.UpdatedAt.Format "2006-01-02T15:04:05Z07:00"}}" style="font-size:0.8em; color: var(--pico-muted-color)"></time>
+            {{if .ErrorMessage}}
+            <small style="color:var(--pico-color-red-500)">{{.ErrorMessage}}</small>
+            {{end}}
+        </div>
+    </article>
+    {{end}}
+</div>
 {{ end }}
 
 {{ block "items" . }}

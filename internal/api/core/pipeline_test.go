@@ -23,6 +23,14 @@ type fakeDownloader struct {
 	downloadsInFlight atomic.Int32
 	maxDownloadsSeen  atomic.Int32
 
+	processingInFlight atomic.Int32
+	maxProcessingSeen  atomic.Int32
+
+	// processSleep, if > 0, is how long ProcessAndFinalize sleeps so tests can
+	// observe concurrent processing. Left zero by default (and by synctest tests,
+	// which must not sleep on the real clock inside the bubble).
+	processSleep time.Duration
+
 	// overlapProbe, if non-nil, is called at the start of ProcessAndFinalize so a
 	// test can observe how many downloads are concurrently in flight while
 	// processing runs (used to assert the stages overlap).
@@ -72,9 +80,22 @@ func (f *fakeDownloader) DownloadRaw(url string) (*downloader.RawDownload, error
 }
 
 func (f *fakeDownloader) ProcessAndFinalize(raw *downloader.RawDownload, _ string) (string, error) {
+	cur := f.processingInFlight.Add(1)
+	for {
+		prev := f.maxProcessingSeen.Load()
+		if cur <= prev || f.maxProcessingSeen.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
 	if f.overlapProbe != nil {
 		f.overlapProbe()
 	}
+	// Simulate processing latency so concurrent processing is observable (opt-in).
+	if f.processSleep > 0 {
+		time.Sleep(f.processSleep)
+	}
+	f.processingInFlight.Add(-1)
+
 	f.mu.Lock()
 	f.processedTempDirs = append(f.processedTempDirs, raw.TempDir)
 	f.mu.Unlock()
@@ -163,5 +184,75 @@ func TestRunDownloadPipeline_DefaultsToSerialWhenUnset(t *testing.T) {
 	}
 	if got := fake.maxDownloadsSeen.Load(); got > 1 {
 		t.Errorf("max concurrent downloads = %d, want <= 1 when unset", got)
+	}
+}
+
+func TestRunDownloadPipeline_RespectsMaxParallelProcessing(t *testing.T) {
+	cs := newPipelineTestService(4, 2)
+	fake := &fakeDownloader{processSleep: 20 * time.Millisecond}
+
+	urls := make([]string, 6)
+	for i := range urls {
+		urls[i] = fmt.Sprintf("https://example.com/v%d", i)
+	}
+
+	cs.runDownloadPipeline(urls, nilJobs(len(urls)), fake)
+
+	if got := fake.maxProcessingSeen.Load(); got > 2 {
+		t.Errorf("max concurrent processing = %d, want <= 2", got)
+	}
+}
+
+// TestGlobalDownloadLimit_AcrossConcurrentSubmissions is the regression test for the
+// bug where MaxParallelDownloads was enforced per-submission instead of service-wide:
+// two separate single-video submissions each got their own semaphore of 1, so two
+// downloads ran at once. With a shared service-wide gate, the limit must hold across
+// all pipelines running on the same CoreService at the same time.
+func TestGlobalDownloadLimit_AcrossConcurrentSubmissions(t *testing.T) {
+	cs := newPipelineTestService(1, 4) // download limit 1, processing generous
+	fake := &fakeDownloader{}
+
+	const submissions = 4
+	var wg sync.WaitGroup
+	for i := range submissions {
+		wg.Go(func() {
+			// Each goroutine mimics a separate addItems submission: its own
+			// runDownloadPipeline call, sharing the one CoreService (and thus its gates).
+			url := fmt.Sprintf("https://example.com/sub%d", i)
+			cs.runDownloadPipeline([]string{url}, nilJobs(1), fake)
+		})
+	}
+	wg.Wait()
+
+	if got := fake.maxDownloadsSeen.Load(); got > 1 {
+		t.Errorf("max concurrent downloads across submissions = %d, want <= 1 (global limit)", got)
+	}
+	if len(fake.downloadedURLs) != submissions {
+		t.Errorf("expected %d downloads total, got %d", submissions, len(fake.downloadedURLs))
+	}
+}
+
+// TestGlobalProcessingLimit_AcrossConcurrentSubmissions is the processing-stage analog
+// of the download regression test: MaxParallelProcessing must also be a service-wide
+// limit, not per-submission.
+func TestGlobalProcessingLimit_AcrossConcurrentSubmissions(t *testing.T) {
+	cs := newPipelineTestService(4, 1) // processing limit 1, downloads generous
+	fake := &fakeDownloader{processSleep: 20 * time.Millisecond}
+
+	const submissions = 4
+	var wg sync.WaitGroup
+	for i := range submissions {
+		wg.Go(func() {
+			url := fmt.Sprintf("https://example.com/sub%d", i)
+			cs.runDownloadPipeline([]string{url}, nilJobs(1), fake)
+		})
+	}
+	wg.Wait()
+
+	if got := fake.maxProcessingSeen.Load(); got > 1 {
+		t.Errorf("max concurrent processing across submissions = %d, want <= 1 (global limit)", got)
+	}
+	if len(fake.processedTempDirs) != submissions {
+		t.Errorf("expected %d processed total, got %d", submissions, len(fake.processedTempDirs))
 	}
 }
