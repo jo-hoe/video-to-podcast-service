@@ -34,10 +34,22 @@ type CoreService struct { //nolint:revive // stutter: CoreService is an establis
 	// downloadBackoff is the pause between download retry attempts. Defaults to 30s;
 	// tests set it to 0 so retry tests complete instantly.
 	downloadBackoff time.Duration
+	// downloadGate and processGate bound concurrency service-wide (across all
+	// submissions), so MaxParallelDownloads / MaxParallelProcessing are global
+	// limits rather than per-request ones. Both are shared by every pipeline.
+	downloadGate *gate
+	processGate  *gate
 }
 
 // NewCoreService creates a CoreService with the given database and configuration.
 func NewCoreService(databaseService database.DatabaseService, audioSourceDirectory string, cookiesConfig *config.Cookies, mediaConfig *config.Media, ytDlpConfig *config.YtDlp) *CoreService {
+	// Read the concurrency limits defensively: mediaConfig may be nil in tests and
+	// in callers that don't exercise the download pipeline. newGate clamps <=0 to 1.
+	maxDownloads, maxProcessing := 1, 1
+	if mediaConfig != nil {
+		maxDownloads = mediaConfig.MaxParallelDownloads
+		maxProcessing = mediaConfig.MaxParallelProcessing
+	}
 	cs := &CoreService{
 		databaseService:      databaseService,
 		audioSourceDirectory: audioSourceDirectory,
@@ -46,6 +58,8 @@ func NewCoreService(databaseService database.DatabaseService, audioSourceDirecto
 		ytDlpConfig:          ytDlpConfig,
 		spawn:                func(fn func()) { go fn() },
 		downloadBackoff:      30 * time.Second,
+		downloadGate:         newGate(maxDownloads),
+		processGate:          newGate(maxProcessing),
 	}
 	cs.newDownloader = func(url string) (downloader.AudioDownloader, error) {
 		return download.GetVideoDownloader(url, cs.cookiesConfig, cs.mediaConfig, cs.ytDlpConfig)
@@ -201,19 +215,12 @@ func (cs *CoreService) runAsyncPipeline(submittedURL string, placeholderJob *dat
 	// For playlists we expand into one job per video; replace the placeholder with per-video jobs.
 	jobs := cs.expandJobs(submittedURL, placeholderJob, urls)
 
-	// Bound concurrent availability checks.
-	maxParallel := cs.mediaConfig.MaxParallelDownloads
-	if maxParallel <= 0 {
-		maxParallel = 1
-	}
-
 	type checkedURL struct {
 		url string
 		job *database.Job
 	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	availSem := make(chan struct{}, maxParallel)
 	var available []checkedURL
 
 	for i, entryURL := range urls {
@@ -221,8 +228,10 @@ func (cs *CoreService) runAsyncPipeline(submittedURL string, placeholderJob *dat
 		wg.Add(1)
 		go func(u string, j *database.Job) {
 			defer wg.Done()
-			availSem <- struct{}{}
-			defer func() { <-availSem }()
+			// Availability checks are network-bound yt-dlp calls, so they share the
+			// service-wide download gate (global limit, not per-submission).
+			cs.downloadGate.acquire()
+			defer cs.downloadGate.release()
 
 			if err := dl.CheckVideoAvailability(u); err != nil {
 				msg := fmt.Sprintf("not available: %v", err)
@@ -320,19 +329,11 @@ func (cs *CoreService) upsertJobStage(job *database.Job, stage database.JobStage
 
 // runDownloadPipeline processes the given URLs through a two-stage pipeline so that
 // the network-bound download of one video overlaps the CPU/disk-bound processing of
-// another. Stage 1 (download) is bounded by MaxParallelDownloads; stage 2 (process:
-// metadata + move + DB insert) is bounded by MaxParallelProcessing. Raw downloads
-// flow from stage 1 to stage 2 over a channel.
+// another. Stage 1 (download) and stage 2 (process: metadata + move + DB insert) are
+// each bounded by a service-wide gate (downloadGate / processGate), so the limits are
+// global across all submissions rather than per-request. Raw downloads flow from stage
+// 1 to stage 2 over a channel.
 func (cs *CoreService) runDownloadPipeline(urls []string, jobs []*database.Job, downloaderInstance downloader.AudioDownloader) {
-	maxDownloads := cs.mediaConfig.MaxParallelDownloads
-	if maxDownloads <= 0 {
-		maxDownloads = 1
-	}
-	maxProcessing := cs.mediaConfig.MaxParallelProcessing
-	if maxProcessing <= 0 {
-		maxProcessing = 1
-	}
-
 	type rawWithJob struct {
 		raw *downloader.RawDownload
 		job *database.Job
@@ -342,26 +343,36 @@ func (cs *CoreService) runDownloadPipeline(urls []string, jobs []*database.Job, 
 	// processor before the next download can start.
 	rawCh := make(chan rawWithJob, len(urls))
 
-	// Stage 2: processing workers consume raw downloads concurrently.
+	// Stage 2: a single dispatcher reads finished downloads and processes each one
+	// under the service-wide processGate. The gate is acquired in the dispatcher
+	// before spawning the worker, so at most MaxParallelProcessing processing
+	// goroutines exist at once (globally, across all submissions) rather than one
+	// per item. The limit is therefore service-wide, not per-request.
 	var processWG sync.WaitGroup
-	for range maxProcessing {
-		processWG.Go(func() {
-			for rj := range rawCh {
+	processWG.Go(func() {
+		var inner sync.WaitGroup
+		for rj := range rawCh {
+			cs.processGate.acquire()
+			inner.Add(1)
+			go func(rj rawWithJob) {
+				defer inner.Done()
+				defer cs.processGate.release()
 				cs.processRawDownload(rj.raw, rj.job, downloaderInstance)
-			}
-		})
-	}
+			}(rj)
+		}
+		inner.Wait()
+	})
 
-	// Stage 1: download workers produce raw downloads concurrently.
+	// Stage 1: download workers produce raw downloads concurrently, bounded globally
+	// by downloadGate.
 	var downloadWG sync.WaitGroup
-	downloadSem := make(chan struct{}, maxDownloads)
 	for i, entryURL := range urls {
 		j := jobs[i]
 		downloadWG.Add(1)
 		go func(u string, j *database.Job) {
 			defer downloadWG.Done()
-			downloadSem <- struct{}{}
-			defer func() { <-downloadSem }()
+			cs.downloadGate.acquire()
+			defer cs.downloadGate.release()
 			cs.upsertJobStage(j, database.JobStageDownloading, "")
 			if raw := cs.downloadRawWithRetry(u, j, downloaderInstance); raw != nil {
 				rawCh <- rawWithJob{raw: raw, job: j}
