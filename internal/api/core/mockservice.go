@@ -17,6 +17,7 @@ type MockService struct {
 	CookieConfig             *config.Cookies
 	DownloadItemsHandlerFunc func(url string) error
 	DeletePodcastItemFunc    func(id string) error
+	CancelJobFunc            func(id string) error
 	GetFeedDirectoryFunc     func(audioFilePath string) (string, error)
 	GetActiveJobsFunc        func(retention time.Duration) ([]*database.Job, error)
 }
@@ -65,6 +66,14 @@ func (m *MockService) GetLinkToAudioFile(_ *url.URL, _ string, _ string) string 
 func (m *MockService) DeletePodcastItem(id string) error {
 	if m.DeletePodcastItemFunc != nil {
 		return m.DeletePodcastItemFunc(id)
+	}
+	return nil
+}
+
+// CancelJob cancels a job, or delegates to CancelJobFunc if set.
+func (m *MockService) CancelJob(id string) error {
+	if m.CancelJobFunc != nil {
+		return m.CancelJobFunc(id)
 	}
 	return nil
 }

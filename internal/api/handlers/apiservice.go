@@ -71,6 +71,7 @@ func (service *APIService) SetAPIRoutes(e *echo.Echo) {
 	e.GET(FeedsPath, service.feedsHandler)
 	e.GET(ItemsPath, service.itemsHandler)
 	e.GET(JobsPath, service.jobsHandler)
+	e.DELETE(fmt.Sprintf("%s%s", JobsPath, "/:jobID"), service.cancelJobHandler)
 	e.GET(fmt.Sprintf("%s%s", FeedsPath, "/:feedTitle/rss.xml"), service.feedHandler)
 	e.GET(fmt.Sprintf("%s%s", FeedsPath, "/:feedTitle/:audioFileName"), service.audioFileHandler)
 	e.DELETE(fmt.Sprintf("%s%s", FeedsPath, "/:feedTitle/:podcastItemID"), service.deleteFeedItem)
@@ -266,6 +267,22 @@ func (service *APIService) jobsHandler(ctx echo.Context) error {
 		})
 	}
 	return ctx.JSON(http.StatusOK, result) //nolint:wrapcheck // echo handler response
+}
+
+// cancelJobHandler stops an in-progress job and removes it from the job list.
+// It returns 200 on success, 404 if the job is not found or already terminal.
+func (service *APIService) cancelJobHandler(ctx echo.Context) error {
+	jobID := ctx.Param("jobID")
+	if jobID == "" {
+		return echo.NewHTTPError(http.StatusBadRequest, "jobID is required") //nolint:wrapcheck // echo handler response
+	}
+
+	if err := service.coreService.CancelJob(jobID); err != nil {
+		slog.Warn("cancel job failed", "jobID", jobID, "err", err)
+		return echo.NewHTTPError(http.StatusNotFound, "job not found or already finished") //nolint:wrapcheck // echo handler response
+	}
+
+	return ctx.NoContent(http.StatusOK) //nolint:wrapcheck // echo handler response
 }
 
 func (service *APIService) feedHandler(ctx echo.Context) (err error) {

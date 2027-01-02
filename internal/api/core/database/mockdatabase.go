@@ -100,6 +100,26 @@ func (m *MockDatabase) UpsertJob(job *Job) error {
 	return nil
 }
 
+// GetJobByID returns the job with the given ID, or (nil, nil) if not found.
+func (m *MockDatabase) GetJobByID(id string) (*Job, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	j, ok := m.Jobs[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *j
+	return &cp, nil
+}
+
+// DeleteJob removes the job with the given ID.
+func (m *MockDatabase) DeleteJob(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.Jobs, id)
+	return nil
+}
+
 // GetActiveJobs returns non-terminal jobs plus failed/skipped jobs updated within retention.
 // Done jobs are excluded.
 func (m *MockDatabase) GetActiveJobs(retention time.Duration) ([]*Job, error) {

@@ -229,6 +229,38 @@ func (s *SQLiteDatabase) DropDatabase() error {
 	return nil
 }
 
+// GetJobByID returns the job with the given ID, or (nil, nil) if not found.
+func (s *SQLiteDatabase) GetJobByID(id string) (*Job, error) {
+	//nolint:gosec // G201: table name is a package constant
+	query := fmt.Sprintf(
+		`SELECT id, parent_url, video_url, title, stage, error_message, created_at, updated_at
+		 FROM %s WHERE id = ?`, jobsTableName)
+	rows, err := s.db.QueryContext(context.Background(), query, id)
+	if err != nil {
+		return nil, fmt.Errorf("querying job by id: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	jobs, err := scanJobs(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	return jobs[0], nil
+}
+
+// DeleteJob removes the job with the given ID. It is a no-op if the job does not exist.
+func (s *SQLiteDatabase) DeleteJob(id string) error {
+	//nolint:gosec // G201: table name is a package constant
+	_, err := s.db.ExecContext(context.Background(),
+		fmt.Sprintf(`DELETE FROM %s WHERE id = ?`, jobsTableName), id)
+	if err != nil {
+		return fmt.Errorf("deleting job: %w", err)
+	}
+	return nil
+}
+
 // UpsertJob inserts or replaces a download job row.
 func (s *SQLiteDatabase) UpsertJob(job *Job) error {
 	stmt, err := s.db.PrepareContext(context.Background(), fmt.Sprintf(

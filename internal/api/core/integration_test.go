@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"os"
 	"testing"
 
@@ -71,7 +72,7 @@ func TestRunAsyncPipeline_RealDownloader_ReachesDone(t *testing.T) {
 	}
 
 	// Run the full pipeline synchronously (spawn overridden above).
-	cs.runAsyncPipeline(validYoutubeVideoURL, job, dl)
+	cs.runAsyncPipeline(context.Background(), validYoutubeVideoURL, job, dl)
 
 	// Done jobs are intentionally excluded from GetActiveJobs (they are hidden from the
 	// UI once complete). Verify the pipeline succeeded by checking the job's stage

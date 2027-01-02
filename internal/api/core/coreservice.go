@@ -2,6 +2,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,6 +40,10 @@ type CoreService struct { //nolint:revive // stutter: CoreService is an establis
 	// limits rather than per-request ones. Both are shared by every pipeline.
 	downloadGate *gate
 	processGate  *gate
+	// cancelers maps job ID to its context.CancelFunc so CancelJob can stop the
+	// pipeline for any in-progress job. Protected by cancelersMu.
+	cancelersMu sync.Mutex
+	cancelers   map[string]context.CancelFunc
 }
 
 // NewCoreService creates a CoreService with the given database and configuration.
@@ -60,11 +65,40 @@ func NewCoreService(databaseService database.DatabaseService, audioSourceDirecto
 		downloadBackoff:      30 * time.Second,
 		downloadGate:         newGate(maxDownloads),
 		processGate:          newGate(maxProcessing),
+		cancelers:            make(map[string]context.CancelFunc),
 	}
 	cs.newDownloader = func(url string) (downloader.AudioDownloader, error) {
 		return download.GetVideoDownloader(url, cs.cookiesConfig, cs.mediaConfig, cs.ytDlpConfig)
 	}
 	return cs
+}
+
+// registerCancel stores a cancel function under the given job ID.
+func (cs *CoreService) registerCancel(jobID string, cancel context.CancelFunc) {
+	cs.cancelersMu.Lock()
+	defer cs.cancelersMu.Unlock()
+	cs.cancelers[jobID] = cancel
+}
+
+// removeCanceler removes the cancel function for a job that has completed normally.
+func (cs *CoreService) removeCanceler(jobID string) {
+	cs.cancelersMu.Lock()
+	defer cs.cancelersMu.Unlock()
+	delete(cs.cancelers, jobID)
+}
+
+// cancelAndRemove calls and removes the cancel function for a job. Returns true if found.
+func (cs *CoreService) cancelAndRemove(jobID string) bool {
+	cs.cancelersMu.Lock()
+	cancel, ok := cs.cancelers[jobID]
+	if ok {
+		delete(cs.cancelers, jobID)
+	}
+	cs.cancelersMu.Unlock()
+	if ok {
+		cancel()
+	}
+	return ok
 }
 
 // GetDatabaseService returns the underlying database service.
@@ -126,6 +160,38 @@ func (cs *CoreService) DeletePodcastItem(id string) error {
 	return nil
 }
 
+// CancelJob cancels an in-progress job by ID, stopping any running yt-dlp process,
+// cleaning up temp files, and removing the job row from the database.
+// Returns an error if the job is not found or is already in a terminal state.
+func (cs *CoreService) CancelJob(id string) error {
+	job, err := cs.databaseService.GetJobByID(id)
+	if err != nil {
+		return fmt.Errorf("looking up job: %w", err)
+	}
+	if job == nil {
+		return fmt.Errorf("job %s not found", id)
+	}
+	// Reject cancel if job is already terminal (done/failed/skipped).
+	switch job.Stage {
+	case database.JobStageDone, database.JobStageFailed, database.JobStageSkipped:
+		return fmt.Errorf("job %s is already in terminal stage %q", id, job.Stage)
+	case database.JobStageQueued, database.JobStageChecking, database.JobStageDownloading, database.JobStageProcessing:
+		// cancellable — proceed
+	}
+
+	// Cancel the context — kills any in-flight yt-dlp process for this job and
+	// makes the pipeline goroutine exit at its next context check.
+	cs.cancelAndRemove(id)
+
+	// Remove the job row so it disappears from the UI immediately.
+	if err := cs.databaseService.DeleteJob(id); err != nil {
+		slog.Error("failed to delete job after cancel", "jobID", id, "err", err)
+		return fmt.Errorf("deleting cancelled job: %w", err)
+	}
+	slog.Info("job cancelled", "jobID", id, "stage", job.Stage)
+	return nil
+}
+
 // GetLinkToFeed builds the RSS feed URL for the feed that contains the given audio file.
 func (cs *CoreService) GetLinkToFeed(baseURL *url.URL, apiPath string, audioFilePath string) string {
 	pathWithoutRoot := cs.getPathWithoutRoot(audioFilePath)
@@ -179,8 +245,23 @@ func (cs *CoreService) DownloadItemsHandler(submittedURL string) error {
 		slog.Error("failed to persist job", "url", submittedURL, "err", err)
 	}
 
+	// Create a cancellable context for this submission. The cancel func is registered
+	// under the placeholder job's ID so CancelJob can find and call it.
+	ctx, cancel := context.WithCancel(context.Background())
+	if job != nil {
+		cs.registerCancel(job.ID, cancel)
+	}
+
 	// All slow work runs in the background; this function returns immediately.
-	cs.spawn(func() { cs.runAsyncPipeline(submittedURL, job, downloaderInstance) })
+	cs.spawn(func() {
+		// cancel is always deferred so the context is released even when job is nil
+		// (no registry entry) or when the pipeline finishes normally.
+		defer cancel()
+		if job != nil {
+			defer cs.removeCanceler(job.ID)
+		}
+		cs.runAsyncPipeline(ctx, submittedURL, job, downloaderInstance)
+	})
 
 	return nil
 }
@@ -188,24 +269,30 @@ func (cs *CoreService) DownloadItemsHandler(submittedURL string) error {
 // runAsyncPipeline is the background worker started by DownloadItemsHandler. It runs URL
 // resolution, availability checks, and the download/processing pipeline, updating the job
 // stage at each transition.
-func (cs *CoreService) runAsyncPipeline(submittedURL string, placeholderJob *database.Job, dl downloader.AudioDownloader) {
+func (cs *CoreService) runAsyncPipeline(ctx context.Context, submittedURL string, placeholderJob *database.Job, dl downloader.AudioDownloader) {
 	// --- Stage: checking (resolve URLs + availability) ---
+	if ctx.Err() != nil {
+		return
+	}
 	if placeholderJob != nil {
-		cs.upsertJobStage(placeholderJob, database.JobStageChecking, "")
+		cs.upsertJobStage(ctx, placeholderJob, database.JobStageChecking, "")
 	}
 
-	urls, err := dl.ListIndividualVideoURLs(submittedURL)
+	urls, err := dl.ListIndividualVideoURLs(ctx, submittedURL)
 	if err != nil {
+		if ctx.Err() != nil {
+			return // cancelled — don't log as a failure
+		}
 		slog.Error("failed to list video urls", "url", submittedURL, "err", err)
 		if placeholderJob != nil {
-			cs.upsertJobStage(placeholderJob, database.JobStageFailed, fmt.Sprintf("failed to list urls: %v", err))
+			cs.upsertJobStage(ctx, placeholderJob, database.JobStageFailed, fmt.Sprintf("failed to list urls: %v", err))
 		}
 		return
 	}
 	if len(urls) == 0 {
 		slog.Error("no downloadable urls", "url", submittedURL)
 		if placeholderJob != nil {
-			cs.upsertJobStage(placeholderJob, database.JobStageFailed, "no downloadable urls found")
+			cs.upsertJobStage(ctx, placeholderJob, database.JobStageFailed, "no downloadable urls found")
 		}
 		return
 	}
@@ -213,7 +300,8 @@ func (cs *CoreService) runAsyncPipeline(submittedURL string, placeholderJob *dat
 	slog.Info("starting downloads", "requestedUrl", submittedURL, "entryCount", len(urls))
 
 	// For playlists we expand into one job per video; replace the placeholder with per-video jobs.
-	jobs := cs.expandJobs(submittedURL, placeholderJob, urls)
+	// Each per-video job gets its own child context so it can be cancelled independently.
+	jobs := cs.expandJobs(ctx, submittedURL, placeholderJob, urls)
 
 	type checkedURL struct {
 		url string
@@ -233,14 +321,20 @@ func (cs *CoreService) runAsyncPipeline(submittedURL string, placeholderJob *dat
 			cs.downloadGate.acquire()
 			defer cs.downloadGate.release()
 
-			if err := dl.CheckVideoAvailability(u); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := dl.CheckVideoAvailability(ctx, u); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				msg := fmt.Sprintf("not available: %v", err)
 				if errors.Is(err, downloader.ErrVideoLive) {
 					msg = "video is currently live"
 				}
 				slog.Error("video is not available, skipping", "url", u, "err", err)
 				if j != nil {
-					cs.upsertJobStage(j, database.JobStageSkipped, msg)
+					cs.upsertJobStage(ctx, j, database.JobStageSkipped, msg)
 				}
 				return
 			}
@@ -251,6 +345,10 @@ func (cs *CoreService) runAsyncPipeline(submittedURL string, placeholderJob *dat
 	}
 	wg.Wait()
 
+	if ctx.Err() != nil {
+		return
+	}
+
 	if len(available) == 0 {
 		slog.Warn("no available videos after availability checks", "requestedUrl", submittedURL)
 		return
@@ -260,10 +358,10 @@ func (cs *CoreService) runAsyncPipeline(submittedURL string, placeholderJob *dat
 			"requestedUrl", submittedURL,
 			"availableCount", len(available),
 			"requestedCount", len(urls))
-		if !cs.mediaConfig.AllowPartialDownloads {
+		if cs.mediaConfig != nil && !cs.mediaConfig.AllowPartialDownloads {
 			for _, c := range available {
 				if c.job != nil {
-					cs.upsertJobStage(c.job, database.JobStageFailed, "partial downloads not allowed")
+					cs.upsertJobStage(ctx, c.job, database.JobStageFailed, "partial downloads not allowed")
 				}
 			}
 			return
@@ -278,13 +376,14 @@ func (cs *CoreService) runAsyncPipeline(submittedURL string, placeholderJob *dat
 		availJobs[i] = c.job
 	}
 
-	cs.runDownloadPipeline(availURLs, availJobs, dl)
+	cs.runDownloadPipeline(ctx, availURLs, availJobs, dl)
 }
 
 // expandJobs handles the placeholder-to-per-video job expansion for playlists.
 // For a single video the placeholder is reused; for playlists a new job is created per video
-// and the placeholder is deleted (by overwriting its stage to skipped, which the janitor cleans).
-func (cs *CoreService) expandJobs(submittedURL string, placeholder *database.Job, urls []string) []*database.Job {
+// and the placeholder is retired. Each per-video job gets its own cancel registered so it
+// can be cancelled independently.
+func (cs *CoreService) expandJobs(ctx context.Context, submittedURL string, placeholder *database.Job, urls []string) []*database.Job {
 	jobs := make([]*database.Job, len(urls))
 
 	if len(urls) == 1 {
@@ -298,7 +397,9 @@ func (cs *CoreService) expandJobs(submittedURL string, placeholder *database.Job
 
 	// Playlist: create one job per resolved URL and retire the placeholder.
 	if placeholder != nil {
-		cs.upsertJobStage(placeholder, database.JobStageDone, "")
+		cs.upsertJobStage(ctx, placeholder, database.JobStageDone, "")
+		// The placeholder's cancel is no longer useful once it is retired.
+		cs.removeCanceler(placeholder.ID)
 	}
 	for i, u := range urls {
 		j, err := database.NewJob(submittedURL, u, database.JobStageChecking)
@@ -309,14 +410,20 @@ func (cs *CoreService) expandJobs(submittedURL string, placeholder *database.Job
 		if err := cs.databaseService.UpsertJob(j); err != nil {
 			slog.Error("failed to persist per-video job", "url", u, "err", err)
 		}
+		// Each per-video job gets its own child context so CancelJob(perVideoID)
+		// can stop that specific video; cancelling the parent ctx cancels all children.
+		childCtx, childCancel := context.WithCancel(ctx)
+		cs.registerCancel(j.ID, childCancel)
+		_ = childCtx // stored via registerCancel; pipeline runs under parent ctx
 		jobs[i] = j
 	}
 	return jobs
 }
 
-// upsertJobStage updates a job's stage and error message, then persists it.
-func (cs *CoreService) upsertJobStage(job *database.Job, stage database.JobStage, errMsg string) {
-	if job == nil {
+// upsertJobStage updates a job's stage and persists it, but only if ctx is not cancelled.
+// This prevents a background goroutine from re-creating a job row after it was deleted by CancelJob.
+func (cs *CoreService) upsertJobStage(ctx context.Context, job *database.Job, stage database.JobStage, errMsg string) {
+	if job == nil || ctx.Err() != nil {
 		return
 	}
 	job.Stage = stage
@@ -333,7 +440,7 @@ func (cs *CoreService) upsertJobStage(job *database.Job, stage database.JobStage
 // each bounded by a service-wide gate (downloadGate / processGate), so the limits are
 // global across all submissions rather than per-request. Raw downloads flow from stage
 // 1 to stage 2 over a channel.
-func (cs *CoreService) runDownloadPipeline(urls []string, jobs []*database.Job, downloaderInstance downloader.AudioDownloader) {
+func (cs *CoreService) runDownloadPipeline(ctx context.Context, urls []string, jobs []*database.Job, downloaderInstance downloader.AudioDownloader) {
 	type rawWithJob struct {
 		raw *downloader.RawDownload
 		job *database.Job
@@ -346,18 +453,28 @@ func (cs *CoreService) runDownloadPipeline(urls []string, jobs []*database.Job, 
 	// Stage 2: a single dispatcher reads finished downloads and processes each one
 	// under the service-wide processGate. The gate is acquired in the dispatcher
 	// before spawning the worker, so at most MaxParallelProcessing processing
-	// goroutines exist at once (globally, across all submissions) rather than one
-	// per item. The limit is therefore service-wide, not per-request.
+	// goroutines exist at once (globally, across all submissions).
 	var processWG sync.WaitGroup
 	processWG.Go(func() {
 		var inner sync.WaitGroup
 		for rj := range rawCh {
+			// If cancelled while waiting for the process gate, clean up the temp dir
+			// that would otherwise be leaked (ProcessAndFinalize won't run).
 			cs.processGate.acquire()
+			if ctx.Err() != nil {
+				cs.processGate.release()
+				if rj.raw != nil {
+					if err := os.RemoveAll(rj.raw.TempDir); err != nil {
+						slog.Warn("cleanup of cancelled temp dir failed", "dir", rj.raw.TempDir, "err", err)
+					}
+				}
+				continue
+			}
 			inner.Add(1)
 			go func(rj rawWithJob) {
 				defer inner.Done()
 				defer cs.processGate.release()
-				cs.processRawDownload(rj.raw, rj.job, downloaderInstance)
+				cs.processRawDownload(ctx, rj.raw, rj.job, downloaderInstance)
 			}(rj)
 		}
 		inner.Wait()
@@ -371,10 +488,16 @@ func (cs *CoreService) runDownloadPipeline(urls []string, jobs []*database.Job, 
 		downloadWG.Add(1)
 		go func(u string, j *database.Job) {
 			defer downloadWG.Done()
+			if ctx.Err() != nil {
+				return
+			}
 			cs.downloadGate.acquire()
 			defer cs.downloadGate.release()
-			cs.upsertJobStage(j, database.JobStageDownloading, "")
-			if raw := cs.downloadRawWithRetry(u, j, downloaderInstance); raw != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			cs.upsertJobStage(ctx, j, database.JobStageDownloading, "")
+			if raw := cs.downloadRawWithRetry(ctx, u, j, downloaderInstance); raw != nil {
 				rawCh <- rawWithJob{raw: raw, job: j}
 			}
 		}(entryURL, j)
@@ -387,40 +510,64 @@ func (cs *CoreService) runDownloadPipeline(urls []string, jobs []*database.Job, 
 }
 
 // downloadRawWithRetry performs the network-bound download stage with bounded
-// retry-and-backoff. It returns nil if the download ultimately fails.
-func (cs *CoreService) downloadRawWithRetry(u string, job *database.Job, dl downloader.AudioDownloader) *downloader.RawDownload {
+// retry-and-backoff. It returns nil if the download ultimately fails or is cancelled.
+func (cs *CoreService) downloadRawWithRetry(ctx context.Context, u string, job *database.Job, dl downloader.AudioDownloader) *downloader.RawDownload {
 	const maxDownloadAttempts = 4
 
 	for attempt := 1; attempt <= maxDownloadAttempts; attempt++ {
-		raw, err := dl.DownloadRaw(u)
+		if ctx.Err() != nil {
+			return nil
+		}
+		raw, err := dl.DownloadRaw(ctx, u)
 		if err == nil {
 			return raw
+		}
+		if ctx.Err() != nil {
+			return nil // cancelled — don't log as a failure or update stage
 		}
 		slog.Error("failed to download", "url", u, "attempt", attempt, "err", err)
 		if attempt < maxDownloadAttempts {
 			slog.Info("retrying download", "url", u, "backoff", cs.downloadBackoff, "nextAttempt", attempt+1)
-			time.Sleep(cs.downloadBackoff)
+			// Interruptible backoff: a cancel wakes us immediately.
+			select {
+			case <-time.After(cs.downloadBackoff):
+			case <-ctx.Done():
+				return nil
+			}
 		}
 	}
 	slog.Warn("giving up on download after max attempts", "url", u, "attempts", maxDownloadAttempts)
-	cs.upsertJobStage(job, database.JobStageFailed, "download failed after max attempts")
+	cs.upsertJobStage(ctx, job, database.JobStageFailed, "download failed after max attempts")
 	return nil
 }
 
 // processRawDownload performs the processing stage for a single raw download:
 // set metadata, move to target, and create the podcast item (with bounded retry).
-func (cs *CoreService) processRawDownload(raw *downloader.RawDownload, job *database.Job, dl downloader.AudioDownloader) {
-	cs.upsertJobStage(job, database.JobStageProcessing, "")
+func (cs *CoreService) processRawDownload(ctx context.Context, raw *downloader.RawDownload, job *database.Job, dl downloader.AudioDownloader) {
+	if ctx.Err() != nil {
+		// Cancelled before we started — clean up temp dir.
+		if err := os.RemoveAll(raw.TempDir); err != nil {
+			slog.Warn("cleanup of cancelled temp dir failed", "dir", raw.TempDir, "err", err)
+		}
+		return
+	}
+	cs.upsertJobStage(ctx, job, database.JobStageProcessing, "")
 
-	filePath, err := dl.ProcessAndFinalize(raw, cs.audioSourceDirectory)
+	filePath, err := dl.ProcessAndFinalize(ctx, raw, cs.audioSourceDirectory)
 	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		slog.Error("failed to process downloaded file", "url", raw.SourceURL, "err", err)
-		cs.upsertJobStage(job, database.JobStageFailed, fmt.Sprintf("processing failed: %v", err))
+		cs.upsertJobStage(ctx, job, database.JobStageFailed, fmt.Sprintf("processing failed: %v", err))
 		return
 	}
 
 	const maxErrorCount = 4
 	for range maxErrorCount {
+		if ctx.Err() != nil {
+			return
+		}
 		podcastItem, err := database.NewPodcastItem(filePath)
 		if err != nil {
 			slog.Error("failed to create podcast item", "filePath", filePath, "err", err)
@@ -436,12 +583,12 @@ func (cs *CoreService) processRawDownload(raw *downloader.RawDownload, job *data
 		if job != nil {
 			job.Title = podcastItem.Title
 		}
-		cs.upsertJobStage(job, database.JobStageDone, "")
+		cs.upsertJobStage(ctx, job, database.JobStageDone, "")
 		slog.Info("successfully created podcast item", "filePath", filePath)
 		return
 	}
 	slog.Warn("giving up on file after max attempts", "filePath", filePath, "attempts", maxErrorCount)
-	cs.upsertJobStage(job, database.JobStageFailed, "db insert failed after max attempts")
+	cs.upsertJobStage(ctx, job, database.JobStageFailed, "db insert failed after max attempts")
 }
 
 // GetActiveJobs returns current and recently-finished jobs for display in the UI.

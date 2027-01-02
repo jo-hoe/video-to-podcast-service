@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -93,15 +94,12 @@ func jobStages(jobs []*database.Job) []database.JobStage {
 // --- runAsyncPipeline scenarios ---
 
 func TestAsyncPipeline_SingleVideo_ReachesTerminalStage(t *testing.T) {
-	// processRawDownload will fail at database.NewPodcastItem (fake file path has no
-	// metadata), so the job ends up "failed" rather than "done". That is acceptable
-	// for a unit test; the integration test covers the "done" path end-to-end.
 	cs, db := newSyncCS(t, nil)
 	fake := &fakeDownloader{}
 	url := "https://example.com/v1"
 	job := makeJob(t, db, url)
 
-	cs.runAsyncPipeline(url, job, fake)
+	cs.runAsyncPipeline(context.Background(), url, job, fake)
 
 	j := assertSingleJobStage(t, db, database.JobStageFailed)
 	if j.ID != job.ID {
@@ -112,14 +110,14 @@ func TestAsyncPipeline_SingleVideo_ReachesTerminalStage(t *testing.T) {
 func TestAsyncPipeline_ListURLsError_JobFailed(t *testing.T) {
 	cs, db := newSyncCS(t, nil)
 	fake := &fakeDownloader{
-		listURLsFunc: func(_ string) ([]string, error) {
+		listURLsFunc: func(_ context.Context, _ string) ([]string, error) {
 			return nil, errors.New("resolution failed")
 		},
 	}
 	url := "https://example.com/v1"
 	job := makeJob(t, db, url)
 
-	cs.runAsyncPipeline(url, job, fake)
+	cs.runAsyncPipeline(context.Background(), url, job, fake)
 
 	j := assertSingleJobStage(t, db, database.JobStageFailed)
 	if j.ErrorMessage == "" {
@@ -130,12 +128,12 @@ func TestAsyncPipeline_ListURLsError_JobFailed(t *testing.T) {
 func TestAsyncPipeline_EmptyURLList_JobFailed(t *testing.T) {
 	cs, db := newSyncCS(t, nil)
 	fake := &fakeDownloader{
-		listURLsFunc: func(_ string) ([]string, error) { return nil, nil },
+		listURLsFunc: func(_ context.Context, _ string) ([]string, error) { return nil, nil },
 	}
 	url := "https://example.com/v1"
 	job := makeJob(t, db, url)
 
-	cs.runAsyncPipeline(url, job, fake)
+	cs.runAsyncPipeline(context.Background(), url, job, fake)
 
 	assertSingleJobStage(t, db, database.JobStageFailed)
 }
@@ -143,12 +141,12 @@ func TestAsyncPipeline_EmptyURLList_JobFailed(t *testing.T) {
 func TestAsyncPipeline_LiveVideo_JobSkipped(t *testing.T) {
 	cs, db := newSyncCS(t, nil)
 	fake := &fakeDownloader{
-		checkAvailabilityFunc: func(_ string) error { return downloader.ErrVideoLive },
+		checkAvailabilityFunc: func(_ context.Context, _ string) error { return downloader.ErrVideoLive },
 	}
 	url := "https://example.com/live"
 	job := makeJob(t, db, url)
 
-	cs.runAsyncPipeline(url, job, fake)
+	cs.runAsyncPipeline(context.Background(), url, job, fake)
 
 	j := assertSingleJobStage(t, db, database.JobStageSkipped)
 	if j.ErrorMessage != "video is currently live" {
@@ -159,12 +157,12 @@ func TestAsyncPipeline_LiveVideo_JobSkipped(t *testing.T) {
 func TestAsyncPipeline_UnavailableVideo_JobSkipped(t *testing.T) {
 	cs, db := newSyncCS(t, nil)
 	fake := &fakeDownloader{
-		checkAvailabilityFunc: func(_ string) error { return errors.New("video unavailable") },
+		checkAvailabilityFunc: func(_ context.Context, _ string) error { return errors.New("video unavailable") },
 	}
 	url := "https://example.com/v1"
 	job := makeJob(t, db, url)
 
-	cs.runAsyncPipeline(url, job, fake)
+	cs.runAsyncPipeline(context.Background(), url, job, fake)
 
 	j := assertSingleJobStage(t, db, database.JobStageSkipped)
 	if j.ErrorMessage == "" {
@@ -176,7 +174,7 @@ func TestAsyncPipeline_Playlist_CreatesPerVideoJobs(t *testing.T) {
 	cs, db := newSyncCS(t, nil)
 	const n = 3
 	fake := &fakeDownloader{
-		listURLsFunc: func(u string) ([]string, error) {
+		listURLsFunc: func(_ context.Context, u string) ([]string, error) {
 			urls := make([]string, n)
 			for i := range urls {
 				urls[i] = fmt.Sprintf("%s/video%d", u, i)
@@ -187,7 +185,7 @@ func TestAsyncPipeline_Playlist_CreatesPerVideoJobs(t *testing.T) {
 	parentURL := "https://example.com/playlist"
 	placeholder := makeJob(t, db, parentURL)
 
-	cs.runAsyncPipeline(parentURL, placeholder, fake)
+	cs.runAsyncPipeline(context.Background(), parentURL, placeholder, fake)
 
 	// Placeholder should be retired (stage=done) — done jobs are excluded from GetActiveJobs.
 	if placeholder.Stage != database.JobStageDone {
@@ -209,10 +207,10 @@ func TestAsyncPipeline_PartialUnavailable_AllowPartial_ContinuesPipeline(t *test
 	cs, db := newSyncCS(t, newTestMedia(true))
 	callCount := 0
 	fake := &fakeDownloader{
-		listURLsFunc: func(u string) ([]string, error) {
+		listURLsFunc: func(_ context.Context, u string) ([]string, error) {
 			return []string{u + "/a", u + "/b"}, nil
 		},
-		checkAvailabilityFunc: func(_ string) error {
+		checkAvailabilityFunc: func(_ context.Context, _ string) error {
 			callCount++
 			if callCount == 1 {
 				return errors.New("first video unavailable")
@@ -223,7 +221,7 @@ func TestAsyncPipeline_PartialUnavailable_AllowPartial_ContinuesPipeline(t *test
 	url := "https://example.com/v1"
 	job := makeJob(t, db, url)
 
-	cs.runAsyncPipeline(url, job, fake)
+	cs.runAsyncPipeline(context.Background(), url, job, fake)
 
 	jobs, err := db.GetActiveJobs(time.Hour)
 	if err != nil {
@@ -244,10 +242,10 @@ func TestAsyncPipeline_PartialUnavailable_DisallowPartial_AllFailed(t *testing.T
 	cs, db := newSyncCS(t, newTestMedia(false))
 	firstCall := true
 	fake := &fakeDownloader{
-		listURLsFunc: func(u string) ([]string, error) {
+		listURLsFunc: func(_ context.Context, u string) ([]string, error) {
 			return []string{u + "/a", u + "/b"}, nil
 		},
-		checkAvailabilityFunc: func(_ string) error {
+		checkAvailabilityFunc: func(_ context.Context, _ string) error {
 			if firstCall {
 				firstCall = false
 				return errors.New("first unavailable")
@@ -258,16 +256,13 @@ func TestAsyncPipeline_PartialUnavailable_DisallowPartial_AllFailed(t *testing.T
 	url := "https://example.com/v1"
 	job := makeJob(t, db, url)
 
-	cs.runAsyncPipeline(url, job, fake)
+	cs.runAsyncPipeline(context.Background(), url, job, fake)
 
-	// When partial downloads are disallowed, the available video is marked failed.
-	// The skipped video stays skipped, and the playlist placeholder is retired (done).
 	assertAllJobStages(t, db,
-		database.JobStageSkipped,  // unavailable video
-		database.JobStageFailed,   // available video denied by partial-download policy
-		database.JobStageDone,     // placeholder retired when playlist expanded
+		database.JobStageSkipped, // unavailable video
+		database.JobStageFailed,  // available video denied by partial-download policy
+		database.JobStageDone,    // placeholder retired when playlist expanded
 	)
-	// At least one job must be failed (the available one that was denied).
 	jobs, _ := db.GetActiveJobs(time.Hour)
 	failedCount := 0
 	for _, j := range jobs {
@@ -284,7 +279,7 @@ func TestAsyncPipeline_DownloadRetryExhaustion_JobFailed(t *testing.T) {
 	cs, db := newSyncCS(t, nil)
 	attempts := 0
 	fake := &fakeDownloader{
-		downloadRawFunc: func(_ string) (*downloader.RawDownload, error) {
+		downloadRawFunc: func(_ context.Context, _ string) (*downloader.RawDownload, error) {
 			attempts++
 			return nil, errors.New("network error")
 		},
@@ -292,7 +287,7 @@ func TestAsyncPipeline_DownloadRetryExhaustion_JobFailed(t *testing.T) {
 	url := "https://example.com/v1"
 	job := makeJob(t, db, url)
 
-	cs.runAsyncPipeline(url, job, fake)
+	cs.runAsyncPipeline(context.Background(), url, job, fake)
 
 	j := assertSingleJobStage(t, db, database.JobStageFailed)
 	if j.ErrorMessage == "" {
@@ -312,7 +307,7 @@ func TestExpandJobs_SingleURL_ReusesPlaceholder(t *testing.T) {
 	placeholder := makeJob(t, db, url)
 	originalID := placeholder.ID
 
-	jobs := cs.expandJobs(url, placeholder, []string{url})
+	jobs := cs.expandJobs(context.Background(), url, placeholder, []string{url})
 
 	if len(jobs) != 1 {
 		t.Fatalf("expected 1 job, got %d", len(jobs))
@@ -335,16 +330,14 @@ func TestExpandJobs_MultiURL_CreatesPerVideoJobs(t *testing.T) {
 		"https://example.com/playlist/v3",
 	}
 
-	jobs := cs.expandJobs(parentURL, placeholder, videoURLs)
+	jobs := cs.expandJobs(context.Background(), parentURL, placeholder, videoURLs)
 
 	if len(jobs) != len(videoURLs) {
 		t.Fatalf("expected %d jobs, got %d", len(videoURLs), len(jobs))
 	}
-	// Placeholder should be retired (stage=done).
 	if placeholder.Stage != database.JobStageDone {
 		t.Errorf("expected placeholder stage done, got %q", placeholder.Stage)
 	}
-	// Each job should have the correct VideoURL and a unique ID.
 	seen := map[string]bool{}
 	for i, j := range jobs {
 		if j == nil {
@@ -372,7 +365,6 @@ func TestDownloadItemsHandler_UnsupportedURL_ReturnsError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for unsupported URL")
 	}
-	// No job should have been created.
 	jobs, _ := db.GetActiveJobs(time.Hour)
 	if len(jobs) != 0 {
 		t.Errorf("expected no jobs, got %d", len(jobs))
@@ -380,8 +372,6 @@ func TestDownloadItemsHandler_UnsupportedURL_ReturnsError(t *testing.T) {
 }
 
 func TestDownloadItemsHandler_SupportedURL_QueuedJobPersistedImmediately(t *testing.T) {
-	// spawn is synchronous, so by the time DownloadItemsHandler returns the
-	// pipeline has also completed. We assert a job exists and is in a terminal stage.
 	cs, db := newSyncCS(t, nil)
 	fake := &fakeDownloader{}
 	cs.newDownloader = func(_ string) (downloader.AudioDownloader, error) { return fake, nil }
@@ -394,17 +384,12 @@ func TestDownloadItemsHandler_SupportedURL_QueuedJobPersistedImmediately(t *test
 	if len(jobs) == 0 {
 		t.Fatal("expected at least one job after DownloadItemsHandler")
 	}
-	// All jobs should be in a terminal stage (spawn ran inline).
 	assertAllJobStages(t, db, database.JobStageDone, database.JobStageFailed, database.JobStageSkipped)
 }
 
 // --- synctest: exercise the real goroutine spawn deterministically ---
 
 func TestDownloadItemsHandler_GoroutineCompletesCleanly(t *testing.T) {
-	// Use synctest.Test to run the real `go` spawn under a fake clock.
-	// synctest.Wait() drains all goroutines before we assert.
-	// The fakeDownloader must NOT call time.Sleep (that would stall the bubble);
-	// we override downloadRawFunc to return immediately without sleeping.
 	synctest.Test(t, func(t *testing.T) {
 		db := database.NewMockDatabase()
 		cs := NewCoreService(db, t.TempDir(), nil, newTestMedia(true), nil)
@@ -412,7 +397,7 @@ func TestDownloadItemsHandler_GoroutineCompletesCleanly(t *testing.T) {
 		fake := &fakeDownloader{
 			// No sleep — the default DownloadRaw sleeps 20ms which would stall the
 			// synctest fake clock. Return immediately with a fake raw download.
-			downloadRawFunc: func(url string) (*downloader.RawDownload, error) {
+			downloadRawFunc: func(_ context.Context, url string) (*downloader.RawDownload, error) {
 				return &downloader.RawDownload{
 					FilePath:  "fake-" + url + ".mp3",
 					TempDir:   "fake-tmp-" + url,
@@ -426,7 +411,6 @@ func TestDownloadItemsHandler_GoroutineCompletesCleanly(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		// Wait for all goroutines in the bubble to settle.
 		synctest.Wait()
 
 		jobs, _ := db.GetActiveJobs(time.Hour)

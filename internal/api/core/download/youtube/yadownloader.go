@@ -50,16 +50,16 @@ func NewYoutubeAudioDownloader(cookiesConfig *config.Cookies, mediaConfig *confi
 
 // Download downloads the audio for a single YouTube video URL into targetPath and returns the resulting file path.
 // It is a convenience wrapper around DownloadRaw followed by ProcessAndFinalize.
-func (y *YoutubeAudioDownloader) Download(url string, targetPath string) (string, error) {
-	raw, err := y.DownloadRaw(url)
+func (y *YoutubeAudioDownloader) Download(ctx context.Context, url string, targetPath string) (string, error) {
+	raw, err := y.DownloadRaw(ctx, url)
 	if err != nil {
 		return "", err
 	}
-	return y.ProcessAndFinalize(raw, targetPath)
+	return y.ProcessAndFinalize(ctx, raw, targetPath)
 }
 
 // DownloadRaw performs only the network-bound download into a temporary directory.
-func (y *YoutubeAudioDownloader) DownloadRaw(url string) (*downloader.RawDownload, error) {
+func (y *YoutubeAudioDownloader) DownloadRaw(ctx context.Context, url string) (*downloader.RawDownload, error) {
 	// Create a unique subdirectory within the configured temp path for download processing
 	tempPath, err := os.MkdirTemp(y.mediaConfig.TempPath, "youtube-download-")
 	if err != nil {
@@ -67,7 +67,7 @@ func (y *YoutubeAudioDownloader) DownloadRaw(url string) (*downloader.RawDownloa
 	}
 
 	slog.Info("downloading", "url", url, "tempPath", tempPath)
-	tempResults, err := y.download(tempPath, url)
+	tempResults, err := y.download(ctx, tempPath, url)
 	if err != nil {
 		// Clean up the temp dir on failure since there is no RawDownload to carry it.
 		if rmErr := os.RemoveAll(tempPath); rmErr != nil {
@@ -90,7 +90,7 @@ func (y *YoutubeAudioDownloader) DownloadRaw(url string) (*downloader.RawDownloa
 
 // ProcessAndFinalize sets metadata on the downloaded file, moves it under targetPath,
 // and removes the temp directory (even if processing fails).
-func (y *YoutubeAudioDownloader) ProcessAndFinalize(raw *downloader.RawDownload, targetPath string) (string, error) {
+func (y *YoutubeAudioDownloader) ProcessAndFinalize(_ context.Context, raw *downloader.RawDownload, targetPath string) (string, error) {
 	defer func() {
 		if err := os.RemoveAll(raw.TempDir); err != nil {
 			slog.Warn("error removing temp directory", "err", err)
@@ -149,7 +149,7 @@ func (y *YoutubeAudioDownloader) setMetadata(fullFilePath string) error {
 	return nil
 }
 
-func (y *YoutubeAudioDownloader) download(targetDirectory string, url string) ([]string, error) {
+func (y *YoutubeAudioDownloader) download(ctx context.Context, targetDirectory string, url string) ([]string, error) {
 	// set download behavior
 	tempFilenameTemplate := fmt.Sprintf("%s%c%s", targetDirectory, os.PathSeparator, "%(channel)s/%(title)s_%(id)s.%(ext)s")
 
@@ -175,7 +175,7 @@ func (y *YoutubeAudioDownloader) download(targetDirectory string, url string) ([
 		url,
 	)
 
-	cmd := exec.CommandContext(context.Background(), "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
+	cmd := exec.CommandContext(ctx, "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
 	slog.Info("constructed yt-dlp command", "args", args)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -199,13 +199,13 @@ func (y *YoutubeAudioDownloader) IsVideoSupported(url string) bool {
 }
 
 // CheckVideoAvailability returns nil if the video can be downloaded, ErrVideoLive if it is live, or an error otherwise.
-func (y *YoutubeAudioDownloader) CheckVideoAvailability(url string) error {
+func (y *YoutubeAudioDownloader) CheckVideoAvailability(ctx context.Context, url string) error {
 	slog.Info("checking video availability", "url", url)
 
 	args := y.buildBaseArgs(true)
 	args = append(args, "--print", downloader.LiveStatusKey, url)
 
-	cmd := exec.CommandContext(context.Background(), "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
+	cmd := exec.CommandContext(ctx, "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
 	output, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("yt-dlp availability check failed: %w", err)
@@ -236,7 +236,7 @@ func (y *YoutubeAudioDownloader) buildBaseArgs(simulate bool) []string {
 // ListIndividualVideoURLs returns individual video URLs for a given input URL.
 // For playlist URLs, it returns all video URLs in the playlist.
 // For single video URLs, it returns a slice containing the original URL.
-func (y *YoutubeAudioDownloader) ListIndividualVideoURLs(url string) ([]string, error) {
+func (y *YoutubeAudioDownloader) ListIndividualVideoURLs(ctx context.Context, url string) ([]string, error) {
 	if !playlistPattern.MatchString(url) {
 		return []string{url}, nil
 	}
@@ -245,7 +245,7 @@ func (y *YoutubeAudioDownloader) ListIndividualVideoURLs(url string) ([]string, 
 	// Use flat playlist to avoid resolving each entry and just print the URL
 	args = append(args, "--flat-playlist", "--print", "url", url)
 
-	cmd := exec.CommandContext(context.Background(), "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
+	cmd := exec.CommandContext(ctx, "yt-dlp", args...) //nolint:gosec // G204: yt-dlp invoked with controlled args
 	output, err := cmd.Output()
 	if err != nil {
 		slog.Error("error listing playlist entries", "url", url, "err", err)

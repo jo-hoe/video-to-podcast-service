@@ -65,6 +65,17 @@
         .stage-done       { background: #c3e6cb; color: #155724; }
         .stage-failed     { background: #f8d7da; color: #721c24; }
         .stage-skipped    { background: #ffeeba; color: #856404; }
+        .job-cancel-btn {
+            background: none;
+            border: none;
+            cursor: pointer;
+            color: var(--pico-muted-color);
+            padding: 0 0.25em;
+            font-size: 1em;
+            line-height: 1;
+            margin-left: auto;
+        }
+        .job-cancel-btn:hover { color: var(--pico-color-red-500); }
     </style>
 </head>
 
@@ -163,7 +174,7 @@
 <summary>Processing ({{len .Jobs}})</summary>
 <div>
     {{range .Jobs}}
-    <article>
+    <article id="job-{{.ID}}">
         <div style="display:flex; align-items:center; gap:0.75em; flex-wrap:wrap;">
             <span class="job-stage stage-{{.Stage}}">{{.Stage}}</span>
             <span>
@@ -179,6 +190,9 @@
             {{if .ErrorMessage}}
             <small style="color:var(--pico-color-red-500)">{{.ErrorMessage}}</small>
             {{end}}
+            <form hx-delete="/v1/jobs/{{.ID}}" hx-target="#job-{{.ID}}" hx-swap="outerHTML" style="margin:0;">
+                <button type="submit" class="job-cancel-btn" aria-label="Cancel job" title="Cancel">&#10005;</button>
+            </form>
         </div>
     </article>
     {{end}}
